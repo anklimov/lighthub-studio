@@ -2,32 +2,31 @@ import asyncio
 import json
 import re
 import ssl
+from collections import deque
+from datetime import UTC, datetime
 from uuid import uuid4
 
 import aiomqtt
 
 from . import StudioError
+from .channels import destinations, render
+from .controller import decode
 
 
-def discovery(device, channel, relay, name):
+def discovery(device, channel, relay, name, template=None, subpath=""):
     project = "lh_" + device["id"]
     return {
         "name": name,
         "unique_id": f"{project}_{channel}",
         "device": {"identifiers": [project], "name": device["name"], "manufacturer": "LightHub"},
-        "command_topic": relay["command"],
-        "state_topic": relay["state"],
-        "availability_topic": relay["availability"],
-        "payload_available": "ready",
-        "payload_not_available": "disconnected",
-        "payload_on": "ON",
-        "payload_off": "OFF",
-        "retain": False,
+        **render(relay, template, subpath)[1],
     }
 
 
 class Broker:
-    def __init__(self, store, options):
+    def __init__(self, store, options, ha=None):
+        self.ha = ha
+        self.events = deque(maxlen=400)
         self.store = store
         self.options = options
         self.prefix = options.get("discovery_prefix", "homeassistant")
@@ -56,7 +55,11 @@ class Broker:
                     "key": row["item"],
                     "name": payload["name"],
                     "action": row["action"] if same else "other",
-                    "value": self.values.get(payload["state_topic"]) if same else None,
+                    "value": self.values.get(
+                        payload.get("state_topic", payload.get("mode_state_topic"))
+                    )
+                    if same
+                    else None,
                     "availability": self.values.get(payload["availability_topic"])
                     if same
                     else None,
@@ -94,10 +97,21 @@ class Broker:
                             if msg.payload == b"online" and not msg.retain:
                                 await asyncio.sleep(1)
                                 await self.sync()
-                        elif msg.payload in (b"ready", b"disconnected", b"ON", b"OFF"):
-                            self.values[topic] = msg.payload.decode()
                         else:
-                            self.values.pop(topic, None)
+                            value = msg.payload.decode("utf8", "replace")
+                            if not re.fullmatch(
+                                r"(?:[0-9., +%-]{1,48}|ON|OFF|ready|disconnected|HEAT|COOL|AUTO|DRY|FAN_ONLY|HALT)",
+                                value,
+                            ):
+                                value = f"[{len(msg.payload)} Б]"
+                            self.events.append(
+                                {
+                                    "time": datetime.now(UTC).isoformat(),
+                                    "topic": topic,
+                                    "value": value,
+                                }
+                            )
+                            self.values[topic] = value
             except (aiomqtt.MqttError, OSError, TimeoutError, StudioError):
                 pass
             finally:
@@ -107,6 +121,8 @@ class Broker:
 
     async def sync(self):
         async with self.lock:
+            if self.ha and self.ha.skip:
+                await asyncio.to_thread(self.ha.refresh)
             self.sync_failed = False
             for row in self.store.publications():
                 if row["broker"] == self.identity:
@@ -121,8 +137,17 @@ class Broker:
             if not client:
                 raise StudioError("Брокер MQTT недоступен.", 503)
             if not removing:
-                for field in ("state_topic", "availability_topic"):
-                    await client.subscribe(payload[field])
+                if self.ha and self.ha.skip:
+                    snap = self.store.snapshot(row["device"])
+                    topics = decode(snap.ram).get("topics", {}) if snap.ram else {}
+                    broadcast = topics.get("bcst", "in") if isinstance(topics, dict) else "in"
+                    if self.ha.matches(payload, broadcast):
+                        self.store.action(row["channel"], "manual")
+                        return
+                for topic in {
+                    v for k, v in payload.items() if k.endswith("_topic") and "command" not in k
+                }:
+                    await client.subscribe(topic)
             await client.publish(
                 row["topic"], b"" if removing else row["payload"], qos=1, retain=True
             )
@@ -163,23 +188,31 @@ class Broker:
             409,
         )
 
-    async def publish(self, device, summary, relay, name):
+    async def publish(
+        self, device, summary, relay, name, template=None, subpath="", allow_manual=False
+    ):
         async with self.lock:
+            domain, fields = render(relay, template, subpath)
+            if self.ha:
+                await asyncio.to_thread(self.ha.refresh)
+                if self.ha.matches(fields, relay.get("broadcast", "in")) and (
+                    self.ha.skip or not allow_manual
+                ):
+                    raise StudioError("Найден ручной MQTT-канал в HA. Проверьте конфигурацию.", 409)
             await self.verify(relay, summary)
             old = self.store.publication(device["id"], relay["key"])
             for row in self.store.publications():
                 if old and row["channel"] == old["channel"]:
                     self.same_broker(row)
+                    if not row["topic"].startswith(f"{self.prefix}/{domain}/"):
+                        raise StudioError("Для смены типа сущности удалите старую публикацию.", 409)
                     continue
                 other = json.loads(row["payload"])
-                if row["broker"] == self.identity and (
-                    other["state_topic"] == relay["state"]
-                    or other["command_topic"] == relay["command"]
-                ):
+                if row["broker"] == self.identity and destinations(other) & destinations(fields):
                     raise StudioError("Этот топик уже используется другим каналом Studio.", 409)
             channel = old["channel"] if old else uuid4().hex
-            topic = f"{self.prefix}/light/lh_{device['id']}/ch_{channel}/config"
-            payload = discovery(device, channel, relay, name)
+            topic = f"{self.prefix}/{domain}/lh_{device['id']}/ch_{channel}/config"
+            payload = discovery(device, channel, relay, name, template, subpath)
             self.store.queue(device["id"], relay["key"], channel, self.identity, topic, payload)
             await self.deliver(self.store.publication(device["id"], relay["key"]))
 

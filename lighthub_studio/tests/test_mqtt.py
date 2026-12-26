@@ -9,6 +9,7 @@ from lighthub_core import StudioError
 from lighthub_core.broker import Broker
 from lighthub_core.controller import Snapshot
 from lighthub_core.store import Store
+from studio.homeassistant import HomeAssistant
 
 
 def test_discovery_lifecycle(tmp_path):
@@ -76,10 +77,28 @@ def test_discovery_lifecycle(tmp_path):
                 assert broker.view()[0]["value"] == "ON"
                 await ha.publish("homeassistant/status", "online", qos=1)
                 assert (await anext(ha.messages)).payload == update.payload
+                (tmp_path / "configuration.yaml").write_text(
+                    "mqtt:\n  light:\n    - command_topic: lab/in/desk\n"
+                )
+                broker.ha = HomeAssistant({}, tmp_path)
+                await broker.sync()
+                assert broker.view()[0]["action"] == "manual"
+                with pytest.raises(StudioError, match="ручной"):
+                    await broker.publish(device, summary, relay, "Duplicate")
                 await broker.remove(device["id"], relay["key"])
                 deletion = await anext(ha.messages)
                 assert str(deletion.topic) == topic and not deletion.payload
                 assert not broker.view()
+                await ha.subscribe("homeassistant/sensor/#")
+                await broker.publish(device, summary, relay, "Measurement", "value")
+                measurement = await anext(ha.messages)
+                assert str(measurement.topic).startswith("homeassistant/sensor/")
+                fields = json.loads(measurement.payload)
+                assert (
+                    fields["state_topic"] == "lab/s_out/desk/set" and "command_topic" not in fields
+                )
+                await broker.remove(device["id"], relay["key"])
+                assert not (await anext(ha.messages)).payload
                 with pytest.raises(StudioError):
                     await broker.remove(device["id"], "unknown")
         finally:

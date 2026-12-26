@@ -16,7 +16,15 @@ export type Snapshot = {
   ram_size: number
   relays: Relay[]
 }
-export type Device = Candidate & { id: string; snapshot: Snapshot; remembered: number }
+export type Channel = Omit<Relay, 'pin'> & { pin: number | null; type: number; template: string }
+export type Device = Candidate & {
+  id: string
+  snapshot: Snapshot
+  remembered: number
+  channels: Channel[]
+  pending: boolean
+  portal: { server: string; uri: string; get: number; save: number }
+}
 export type Publication = {
   device: string
   key: string
@@ -27,6 +35,8 @@ export type Publication = {
   name: string
 }
 export type Context = {
+  portal: string
+  templates: Record<string, string>
   dev: boolean
   interfaces: string[]
   mqtt: 'missing' | 'online' | 'offline'
@@ -51,3 +61,10 @@ export const address = (c: Candidate) => c.ip + (c.port === 80 ? '' : `:${c.port
 export const mac = (c: Candidate) => c.mac.match(/../g)?.join(':')
 export const date = (s: string) =>
   new Date(s).toLocaleString('ru-RU', { dateStyle: 'short', timeStyle: 'medium' })
+
+export async function encodeFile(file: File) {
+  const bytes = new Uint8Array(await file.arrayBuffer())
+  let raw = ''
+  for (let i = 0; i < bytes.length; i += 8192) raw += String.fromCharCode(...bytes.subarray(i, i + 8192))
+  return btoa(raw)
+}

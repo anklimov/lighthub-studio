@@ -55,6 +55,40 @@ class Network:
             "Укажите IPv4 контроллера в подключённой локальной сети. Проверьте интерфейс и VLAN."
         )
 
+    async def manual(self, address):
+        """Resolve once; pin HTTP to the checked IPv4 rather than resolving DNS twice."""
+        try:
+            ip = IPv4Address(address)
+        except ValueError:
+            if not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9.-]{0,251}[a-zA-Z0-9]", address):
+                raise StudioError("Нужны IPv4 или имя узла без схемы и пути.") from None
+            try:
+                answers = await asyncio.wait_for(
+                    asyncio.get_running_loop().getaddrinfo(
+                        address, None, family=socket.AF_INET, type=socket.SOCK_STREAM
+                    ),
+                    5,
+                )
+                ip = IPv4Address(answers[0][4][0])
+            except (OSError, ValueError, UnicodeError, IndexError):
+                raise StudioError("Не удалось определить IPv4 по имени.") from None
+        if (
+            ip in self.local
+            or ip in SUPERVISOR
+            or ip.is_multicast
+            or ip.is_reserved
+            or ip.is_loopback
+            or ip.is_unspecified
+            or ip.is_link_local
+            or int(ip) >> 24 == 0
+            or any(
+                ip in (i.network.network_address, i.network.broadcast_address)
+                for i in self.interfaces
+            )
+        ):
+            raise StudioError("Недопустимый адрес контроллера.")
+        return str(ip)
+
     async def scan(self):
         if not self.interfaces:
             raise StudioError("Нет интерфейса в локальной сети. Проверьте interface_ip.")

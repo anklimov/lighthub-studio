@@ -52,3 +52,16 @@ test('syntax errors, duplicate keys and broken references', () => {
   assert.equal(projectGraph(doc).vertices.at(-1).kind, 'missing')
   assert.equal(projectGraph(patch(doc, ['items', 'door'], [6, 25])).issues.length, 0)
 })
+
+test('multi-pin encoder, typed PWM and DMX aliases share the full document', () => {
+  const raw =
+    '{"topics":{"root":"lab"},"items":{"dimmer":["DMX",4],"strip":[[3,123],[9,10]],"slow":["RELAYPWM",[23,60]]},"in":[{"#":[42,4,5,2],"T":32,"+-":{"item":"dimmer","icmd":"%+1","irev":"%-1"}},{"#":9,"T":128}]}'
+  const g = projectGraph(raw)
+  assert.equal(g.issues.length, 0)
+  assert.deepEqual([...g.occupied.keys()], [42, 4, 5, 9, 10, 23])
+  assert.equal(g.wires[0].event, '+-')
+  const updated = changeInputPin(raw, g.vertices[0], 43)
+  assert.equal(updated, raw.replace('[42,', '[43,'))
+  assert.equal(projectGraph(patch(updated, ['topics', 'root'], 'new')).doc.topics.root, 'new')
+  assert.equal(projectGraph(patch(updated, ['items', 'strip', 1], [4, 10])).issues.length, 1)
+})

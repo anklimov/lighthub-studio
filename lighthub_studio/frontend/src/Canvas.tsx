@@ -61,6 +61,7 @@ export default function Canvas({
   select,
   move,
   link,
+  drop,
   locked,
 }: {
   graph: Graph
@@ -71,6 +72,7 @@ export default function Canvas({
   select: (id?: string) => void
   move: (id: string, p: Point) => void
   link: (id: string, event: string, target: string) => void
+  drop: (index: number, point: Point) => void
   locked: boolean
 }) {
   const [flow, setFlow] = useState<ReactFlowInstance<BlockNode>>()
@@ -83,7 +85,13 @@ export default function Canvas({
         type: 'logic',
         position: layout[v.id] || v.position,
         selected: selected === v.id,
-        data: { v, caption: v.pin === undefined ? v.description : pinName(board, v.pin) },
+        data: {
+          v,
+          caption:
+            v.pin === undefined || v.pins?.length === 0
+              ? v.description
+              : `${v.description} · ${pinName(board, v.pin)}`,
+        },
       })),
     )
   }, [graph, layout, board, selected, setNodes])
@@ -128,6 +136,18 @@ export default function Canvas({
   return (
     <div ref={box} className={'logic-flow' + (locked ? ' frozen' : '')}>
       <ReactFlow<BlockNode>
+        onDragOver={(e) => {
+          if (!locked && e.dataTransfer.types.includes('application/lighthub-pin')) {
+            e.preventDefault()
+            e.dataTransfer.dropEffect = 'copy'
+          }
+        }}
+        onDrop={(e) => {
+          e.preventDefault()
+          const index = e.dataTransfer.getData('application/lighthub-pin')
+          if (!locked && flow && index)
+            drop(Number(index), flow.screenToFlowPosition({ x: e.clientX, y: e.clientY }))
+        }}
         nodes={nodes}
         edges={edges}
         onNodesChange={onNodesChange}
@@ -155,7 +175,7 @@ export default function Canvas({
         <Controls showInteractive={false} />
       </ReactFlow>
       {!graph.vertices.length && (
-        <div className="canvas-help">Добавьте вход и реле, затем соедините их порты.</div>
+        <div className="canvas-help">Добавьте вход и канал или перетащите контакты из панели «Плата».</div>
       )}
     </div>
   )

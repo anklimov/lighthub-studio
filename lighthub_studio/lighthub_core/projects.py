@@ -8,7 +8,9 @@ from pathlib import Path
 from uuid import uuid4
 
 from . import StudioError
+from .channels import driver
 from .controller import decode
+from .document import mask, materialize, migrate_legacy, pretty
 
 BOARDS = json.loads(Path(__file__).with_name("boards.json").read_bytes())
 EMPTY = '{\n  "items": {},\n  "in": {}\n}'
@@ -23,20 +25,14 @@ EXAMPLE = """{
     }
   }
 }"""
-LOGIC = {"items", "in"}
-SECRET = re.compile(
-    r"password|passwd|secret|token|api[_-]?key|credential|^pwd$|^pass$|^auth$", re.IGNORECASE
-)
 
 
 def check_logic(obj):
     def check_keys(value):
         if isinstance(value, dict):
             for key, child in value.items():
-                if SECRET.search(key) or key in ("__proto__", "constructor", "prototype"):
-                    raise StudioError(
-                        "В логике обнаружен защищённый ключ. Используйте файл без секретов."
-                    )
+                if key in ("__proto__", "constructor", "prototype"):
+                    raise StudioError("Недопустимый ключ JSON.")
                 check_keys(child)
         if isinstance(value, list):
             for child in value:
@@ -46,42 +42,7 @@ def check_logic(obj):
         obj.get("in", {}), (dict, list)
     ):
         raise StudioError("items должен быть объектом, in — массивом или объектом.")
-    for k in LOGIC:
-        check_keys(obj.get(k))
-
-
-def split_source(text):
-    """Keep unknown top-level values verbatim on the server, including MQTT credentials."""
-    doc = decode(text)
-    check_logic(doc)
-    decoder = json.JSONDecoder()
-    protected = {}
-    cursor = text.index("{") + 1
-    result = []
-    start = 0
-    for key in doc:
-        cursor = re.compile(r"[\s,]*").match(text, cursor).end()
-        _, end = decoder.raw_decode(text, cursor)
-        pos = re.compile(r"\s*:\s*").match(text, end).end()
-        _, cursor = decoder.raw_decode(text, pos)
-        if key not in LOGIC:
-            protected[key] = text[pos:cursor]
-            result.extend((text[start:pos], json.dumps(marker(key), ensure_ascii=False)))
-            start = cursor
-    result.append(text[start:])
-    return "".join(result), protected
-
-
-def marker(key):
-    return f"⟪Studio: {key}⟫"
-
-
-def validate(text, protected):
-    doc = decode(text)
-    check_logic(doc)
-    if set(doc) - LOGIC != set(protected) or any(doc[k] != marker(k) for k in protected):
-        raise StudioError("Редактируйте только items и in. Восстановите защищённые разделы.")
-    return doc
+    check_keys(obj)
 
 
 def check_baseline(doc, board, hardware):
@@ -100,18 +61,28 @@ def check_baseline(doc, board, hardware):
 
     items = doc.get("items", {})
     for spec in items.values():
-        if isinstance(spec, list) and spec and spec[0] == 6:
-            claim(spec[1] if len(spec) > 1 else None)
+        code = driver(spec)
+        if code in (3, 6, 16):
+            arg = spec[1] if len(spec) > 1 else None
+            pins = arg if isinstance(arg, list) and code != 6 else [arg]
+            if not pins:
+                raise StudioError("Нужен пин выхода.")
+            for pin in pins if code == 3 else pins[:1]:
+                claim(pin)
     inputs = doc.get("in", {})
     pairs = enumerate(inputs) if isinstance(inputs, list) else inputs.items()
     for key, entry in pairs:
         if not isinstance(entry, dict):
             continue
-        if isinstance(inputs, list):
-            if type(entry.get("#")) is int:
-                claim(entry["#"])
-        elif re.fullmatch(r"-?\d{1,4}", key):
-            claim(int(key))
+        pin = entry.get(
+            "#", int(key) if isinstance(key, str) and re.fullmatch(r"-?\d{1,4}", key) else None
+        )
+        if entry.get("T") not in (5, 6, 16, 128, 129, 130, 131):
+            if isinstance(pin, list):
+                for n in pin[: 3 if entry.get("T") == 32 else 1]:
+                    claim(n)
+            elif pin is not None:
+                claim(pin)
         for event in (
             "click",
             "dclick",
@@ -123,6 +94,9 @@ def check_baseline(doc, board, hardware):
             "scmd3",
             "lcmd2",
             "lcmd3",
+            "+-",
+            "temp",
+            "hum",
         ):
             actions = entry.get(event)
             for action in actions if isinstance(actions, list) else [actions]:
@@ -152,7 +126,7 @@ class Projects:
             raise StudioError("Проект не найден.", 404)
         return row
 
-    def create(self, name, device, source, snapshot, text):
+    def create(self, name, device, source, snapshot, text, expected=None):
         pid = uuid4().hex
         if device:
             self.store.get(device)
@@ -165,11 +139,28 @@ class Projects:
             text = self.store.open(snapshot + ":" + source, row[source]).decode("utf-8-sig")
         else:
             snapshot = None
-            if source != "file":
+            if source in ("empty", "example"):
                 text = EXAMPLE if source == "example" else EMPTY
         if not text:
             raise StudioError("Выберите непустой JSON-файл.")
-        editable, protected = split_source(text)
+        check_logic(decode(text))
+        if source in ("flash", "ram") or "\n" not in text.strip():
+            text = pretty(text)
+        editable, vault = mask(text)
+        if expected is not None:
+            old = self.db.execute("SELECT * FROM project WHERE device=?", (device,)).fetchone()
+            if not old or old["revision"] != expected:
+                raise StudioError("Версия изменилась. Обновите список проектов.", 409)
+            pid = old["id"]
+            previous = self.read(pid)
+            with self.db:
+                self.db.execute(
+                    "UPDATE project SET source=?,snapshot=? WHERE id=?", (source, snapshot, pid)
+                )
+                self._append(
+                    pid, expected + 1, editable, {}, previous["board"], False, vault, source
+                )
+            return self.read(pid)
         try:
             with self.db:
                 self.db.execute(
@@ -180,16 +171,16 @@ class Projects:
                         name,
                         source,
                         snapshot,
-                        self.store.seal(pid + ":protected", protected),
+                        self.store.seal(pid + ":protected", {}),
                     ),
                 )
-                self._append(pid, 1, editable, {}, None, False)
+                self._append(pid, 1, editable, {}, None, False, vault, source)
         except sqlite3.IntegrityError:
             raise StudioError("У контроллера уже есть проект. Обновите список.", 409) from None
         return self.read(pid)
 
-    def _append(self, pid, revision, text, layout, board, approve):
-        data = {"text": text, "layout": layout, "board": board}
+    def _append(self, pid, revision, text, layout, board, approve, vault, source):
+        data = {"text": text, "layout": layout, "board": board, "vault": vault, "source": source}
         self.db.execute(
             "INSERT INTO draft VALUES(?,?,?,?,?)",
             (
@@ -205,14 +196,18 @@ class Projects:
             (revision, revision if approve else None, pid),
         )
 
-    def save(self, pid, expected, text, layout, board, approve):
+    def save(self, pid, expected, text, layout, board, approve, base=None):
         project = self.row(pid)
         if project["revision"] != expected:
             raise StudioError(
                 "Проект уже изменён в другой вкладке. Скопируйте свой JSON и откройте проект заново.",
                 409,
             )
-        doc = validate(text, json.loads(self.store.open(pid + ":protected", project["protected"])))
+        previous = self._data(pid, base or expected)
+        original = materialize(text, previous["vault"])
+        doc = decode(original)
+        check_logic(doc)
+        editable, vault = mask(original)
         if board:
             profile = BOARDS["profiles"].get(board)
             if not profile or (
@@ -222,7 +217,9 @@ class Projects:
         if approve:
             check_baseline(doc, board, self.hardware(project))
         with self.db:
-            self._append(pid, expected + 1, text, layout, board, approve)
+            self._append(
+                pid, expected + 1, editable, layout, board, approve, vault, previous["source"]
+            )
         return self.read(pid)
 
     def hardware(self, project):
@@ -237,15 +234,38 @@ class Projects:
             "protected": info.get("build", {}).get("protected", []),
         }
 
-    def read(self, pid, revision=None):
-        project = self.row(pid)
-        number = revision or project["revision"]
+    def _data(self, pid, number):
         row = self.db.execute(
             "SELECT data FROM draft WHERE project=? AND revision=?", (pid, number)
         ).fetchone()
         if not row:
             raise StudioError("Версия не найдена.", 404)
         data = json.loads(self.store.open(f"{pid}:draft:{number}", row["data"]))
+        if "vault" not in data:
+            project = self.row(pid)
+            protected = json.loads(self.store.open(pid + ":protected", project["protected"]))
+            full = migrate_legacy(data["text"], protected)
+            data["text"], data["vault"] = mask(
+                pretty(full) if project["source"] in ("flash", "ram") else full
+            )
+            data["source"] = project["source"]
+            with self.db:
+                self.db.execute(
+                    "UPDATE draft SET data=? WHERE project=? AND revision=?",
+                    (self.store.seal(f"{pid}:draft:{number}", data), pid, number),
+                )
+        return data
+
+    def artifact(self, pid, number):
+        data = self._data(pid, number)
+        return materialize(data["text"], data["vault"]).strip().encode()
+
+    def read(self, pid, revision=None):
+        project = self.row(pid)
+        number = revision or project["revision"]
+        data = self._data(pid, number)
+        del data["vault"]
+        data["base"] = number
         versions = self.db.execute(
             "SELECT revision,created,approved FROM draft WHERE project=? ORDER BY revision DESC",
             (pid,),

@@ -50,6 +50,9 @@ class Store:
                 broker TEXT, topic TEXT UNIQUE, payload TEXT, action TEXT,
                 PRIMARY KEY(device, item)
             );
+            CREATE TABLE IF NOT EXISTS pending_access (
+                device TEXT PRIMARY KEY REFERENCES device ON DELETE CASCADE, auth BLOB NOT NULL
+            );
         """)
 
     def seal(self, label, value):
@@ -75,6 +78,42 @@ class Store:
         if not row["auth"]:
             raise StudioError("Для повторного чтения введите логин и пароль.")
         return tuple(json.loads(self.open(row["id"] + ":auth", row["auth"])))
+
+    def pending(self, device):
+        row = self.db.execute(
+            "SELECT auth FROM pending_access WHERE device=?", (device,)
+        ).fetchone()
+        if row:
+            return tuple(json.loads(self.open(device + ":pending", row["auth"])))
+
+    def set_credentials(self, device, auth):
+        with self.db:
+            self.db.execute(
+                "UPDATE device SET auth=? WHERE id=?", (self.seal(device + ":auth", auth), device)
+            )
+            self.db.execute("DELETE FROM pending_access WHERE device=?", (device,))
+
+    def forget_device(self, device):
+        self.get(device)
+        if any(row["device"] == device for row in self.publications()):
+            raise StudioError("Сначала удалите публикации этого контроллера в Studio.", 409)
+        with self.db:
+            self.db.execute(
+                "UPDATE project SET device=NULL,snapshot=NULL WHERE device=?", (device,)
+            )
+            self.db.execute("DELETE FROM publication WHERE device=?", (device,))
+            self.db.execute("DELETE FROM snapshot WHERE device=?", (device,))
+            self.db.execute("DELETE FROM device WHERE id=?", (device,))
+
+    def snapshot(self, device):
+        sid = self.get(device)["latest"]
+        row = self.db.execute("SELECT * FROM snapshot WHERE id=?", (sid,)).fetchone()
+        from .controller import Snapshot
+
+        def part(key):
+            return self.open(sid + ":" + key, row[key]) if row[key] else None
+
+        return Snapshot(json.loads(part("info")), part("flash"), part("ram"))
 
     def save(self, snapshot, name, ip, port, auth=None):
         summary = snapshot.summary()
@@ -121,10 +160,24 @@ class Store:
         ]
 
     def devices(self):
+        from .controller import channels, decode
+
         rows = self.db.execute(
             "SELECT id, mac, name, ip, port, auth IS NOT NULL AS remembered FROM device ORDER BY name"
         )
-        return [dict(row, snapshot=self.history(row["id"], 1)[0]) for row in rows]
+        result = []
+        for row in rows:
+            snap = self.snapshot(row["id"])
+            result.append(
+                dict(
+                    row,
+                    snapshot=self.history(row["id"], 1)[0],
+                    channels=channels(decode(snap.ram), snap.info) if snap.ram else [],
+                    pending=bool(self.pending(row["id"])),
+                    portal={k: snap.info.get(k) for k in ("get", "save", "server", "uri")},
+                )
+            )
+        return result
 
     def publications(self):
         return self.db.execute("SELECT * FROM publication WHERE action != 'removed'").fetchall()

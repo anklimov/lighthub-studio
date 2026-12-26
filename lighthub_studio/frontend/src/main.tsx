@@ -38,17 +38,25 @@ import {
   type Snapshot,
 } from './api'
 import './style.css'
-import { ProjectPage, type Summary } from './projects'
+import { ProjectPage, PasteJSON, type Summary } from './projects'
+import { actions, Settings, Template, Journal, encodeImage, type Action } from './operations'
 
 type Modal =
   | { kind: 'manual' | 'network' }
-  | { kind: 'access'; target: Candidate; device?: Device }
-  | { kind: 'history' | 'forget'; device: Device }
+  | { kind: 'access'; target: Candidate; device?: Device; previous?: Summary }
+  | { kind: 'history' | 'forget' | 'delete' | 'logs'; device: Device }
+  | {
+      kind: 'operate'
+      device: Device
+      project?: Summary
+      offer?: { default: boolean; mqtt: boolean; auth: object; project?: string; message: string }
+    }
   | { kind: 'publish'; device: Device; channel?: string }
   | { kind: 'remove'; device: Device; pub: Publication }
 
 const mqttLabel = { missing: 'Не настроен', offline: 'Нет связи', online: 'Подключён' }
 const pubLabel: Record<string, string> = {
+  manual: 'Пропущено · ручной MQTT',
   other: 'Другой брокер',
   sent: 'Принято брокером',
   remove: 'Удаление',
@@ -58,11 +66,12 @@ const errorText = (e: unknown) => (e instanceof Error ? e.message : 'Нет св
 const spin = <LoaderCircle className="spin" />
 const board = <img className="board" src="./controller.svg" alt="" />
 
-function Credentials({ device }: { device?: Device }) {
-  const [saved, setSaved] = useState(Boolean(device?.remembered))
+function Credentials({ device, checkPending = false }: { device?: Device; checkPending?: boolean }) {
+  const known = Boolean(device?.remembered || (checkPending && device?.pending))
+  const [saved, setSaved] = useState(known)
   return (
     <>
-      {!!device?.remembered && (
+      {known && (
         <label className="check">
           <input
             type="checkbox"
@@ -77,11 +86,17 @@ function Credentials({ device }: { device?: Device }) {
         <div className="fields">
           <label>
             Логин
-            <input name="username" required maxLength={64} autoComplete="username" />
+            <input name="username" required defaultValue="arduino" maxLength={64} autoComplete="username" />
           </label>
           <label>
             Пароль
-            <input type="password" name="password" maxLength={128} autoComplete="current-password" />
+            <input
+              type="password"
+              name="password"
+              defaultValue="password"
+              maxLength={128}
+              autoComplete="current-password"
+            />
           </label>
         </div>
       )}
@@ -143,7 +158,12 @@ function Dialog({
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const [channel, setChannel] = useState(
-    modal.kind === 'publish' ? modal.channel || modal.device.snapshot.relays[0]?.key : '',
+    modal.kind === 'publish' ? modal.channel || modal.device.channels[0]?.key : '',
+  )
+  const [source, setSource] = useState('')
+  const [canPublish, setCanPublish] = useState(false)
+  const [operation, setOperation] = useState<Action>(
+    modal.kind === 'operate' && modal.offer ? (modal.offer.default ? 'otapwd' : 'pwd') : 'get',
   )
   useEffect(() => {
     ref.current?.showModal()
@@ -171,11 +191,14 @@ function Dialog({
     action = 'Проверить адрес'
     body = (
       <>
-        <p>Введите локальный IPv4 и HTTP-порт LightHub. Сначала проверим MAC без пароля.</p>
+        <p>
+          Введите IPv4 или DNS-имя и HTTP-порт LightHub. Поддерживаются маршрутизируемые сети. Сначала
+          проверим MAC без пароля.
+        </p>
         <div className="fields manual">
           <label>
-            IP-адрес
-            <input required name="ip" placeholder="192.168.1.20" autoFocus maxLength={15} />
+            IPv4 или DNS
+            <input required name="ip" placeholder="192.168.1.20" autoFocus maxLength={253} />
           </label>
           <label>
             Порт
@@ -187,8 +210,13 @@ function Dialog({
     )
   } else if (modal.kind === 'access') {
     const { device, target } = modal
-    title = device ? 'Новый снимок' : 'Подключить контроллер'
-    action = device ? 'Создать снимок' : 'Проверить и импортировать'
+    title = device ? 'Свойства и новый снимок' : 'Подключить контроллер'
+    action =
+      source === 'portal'
+        ? 'Загрузить с портала по MAC'
+        : device
+          ? 'Сохранить и прочитать'
+          : 'Проверить и импортировать'
     body = (
       <>
         <div className="identity">
@@ -202,14 +230,99 @@ function Dialog({
           Название контроллера
           <input name="name" required maxLength={64} defaultValue={device?.name || target.name} />
         </label>
-        <Credentials device={device} />
+        <Credentials device={device} checkPending />
+        {device?.pending && <p>Пароль ожидает проверки. Сохранённый доступ проверит новый пароль.</p>}
         <label className="check">
-          <input type="checkbox" name="remember" defaultChecked={!!device?.remembered} />
+          <input type="checkbox" name="remember" defaultChecked={!!device?.remembered || !device} />
           Запомнить доступ в зашифрованном виде
         </label>
+        <label>
+          {modal.previous ? 'Добавить версию проекта' : 'Создать проект'}
+          <select name="source" value={source} onChange={(e) => setSource(e.target.value)}>
+            <option value="">Только снимок</option>
+            <option value="file">Вставить JSON</option>
+            <option value="portal">Портал по MAC</option>
+            <option value="flash">Копия Flash</option>
+            <option value="ram">Копия RAM</option>
+          </select>
+        </label>
+        <div className="tools">
+          <button className="secondary" type="button" onClick={() => setSource('file')}>
+            Вставить JSON
+          </button>
+          <button className="secondary" type="button" onClick={() => setSource('portal')}>
+            Портал по MAC
+          </button>
+        </div>
+        {source === 'file' && <PasteJSON />}
+        {source === 'portal' && (
+          <p>
+            {ctx?.portal} · {mac(target)}
+          </p>
+        )}
         <div className="note">
           <ShieldCheck />
           Studio прочитает Flash и RAM по HTTP и зашифрует снимок. Настройки на плате не изменятся.
+        </div>
+      </>
+    )
+  } else if (modal.kind === 'delete') {
+    title = 'Удалить контроллер?'
+    danger = true
+    const published = ctx?.publications.some((p) => p.device === modal.device.id)
+    action = published ? '' : 'Удалить из Studio'
+    body = (
+      <p>
+        {published
+          ? 'Сначала удалите публикации этого контроллера из MQTT Discovery.'
+          : `Удалятся доступ и снимки ${modal.device.name}. Проект и его версии сохранятся отдельно. Плата не изменится.`}
+      </p>
+    )
+  } else if (modal.kind === 'logs') {
+    title = 'Журнал · ' + modal.device.name
+    body = <Journal device={modal.device} />
+  } else if (modal.kind === 'operate') {
+    const { device, offer, project } = modal
+    title = (offer ? 'Настроить доступ' : 'Управление') + ' · ' + device.name
+    action = actions[operation]
+    body = (
+      <>
+        <p>
+          {address(device)} · {device.snapshot.fw}
+        </p>
+        {offer ? (
+          <>
+            <p role="status">{offer.message}</p>
+            {offer.default && (
+              <div className="note">Вход с заводским паролем. Предлагаем заменить его.</div>
+            )}
+            {offer.mqtt && offer.default && (
+              <p>Также найден совместимый пароль MQTT в HA. Записать его можно отдельно.</p>
+            )}
+          </>
+        ) : (
+          <Credentials device={device} />
+        )}
+        <label>
+          Действие
+          <select name="action" value={operation} onChange={(e) => setOperation(e.target.value as Action)}>
+            {(Object.keys(actions) as Action[])
+              .filter((k) =>
+                offer
+                  ? (k === 'otapwd' && offer.default) || (k === 'pwd' && offer.mqtt)
+                  : (k !== 'push' || project?.baseline) && (k !== 'load' || device.snapshot.flash_size > 0),
+              )
+              .map((k) => (
+                <option key={k} value={k}>
+                  {actions[k]}
+                </option>
+              ))}
+          </select>
+        </label>
+        <Settings key={operation} action={operation} device={device} project={project} />
+        <div className="note">
+          <ShieldCheck />
+          Перед действием Studio сохранит снимок Flash и RAM.
         </div>
       </>
     )
@@ -221,7 +334,7 @@ function Dialog({
     body = (
       <>
         <dl>
-          <dt>Studio 0.2.0</dt>
+          <dt>Studio 0.3.0</dt>
           <dd>{ctx?.dev ? 'Локальный запуск' : 'HA Ingress'}</dd>
           <dt>Интерфейс</dt>
           <dd>{ctx?.interfaces.join(', ') || 'не найден'}</dd>
@@ -247,26 +360,25 @@ function Dialog({
     )
   } else if (modal.kind === 'publish') {
     const { device } = modal
-    const relay = device.snapshot.relays.find((r) => r.key === channel)
     const existing = ctx?.publications.find((p) => p.device === device.id && p.key === channel)
-    title = 'Свет в Home Assistant'
+    title = 'Опубликовать канал'
     action = ctx?.mqtt === 'online' ? 'Опубликовать' : ''
     body = (
       <>
         <p>{device.name} · MQTT Discovery</p>
         <label>
-          Реле
+          Канал
           <select name="key" value={channel} onChange={(e) => setChannel(e.target.value)}>
-            {device.snapshot.relays.map((r) => (
+            {device.channels.map((r) => (
               <option key={r.key} value={r.key}>
-                {r.key} · пин {Math.abs(r.pin)}
-                {r.pin < 0 ? ' · инверсия' : ''}
+                {r.key} · тип {r.type}
+                {r.pin != null ? ` · MPU ${r.pin}` : ''}
               </option>
             ))}
           </select>
         </label>
         <label>
-          Название светильника
+          Название сущности
           <input
             key={channel}
             name="name"
@@ -275,24 +387,19 @@ function Dialog({
             defaultValue={existing?.name || channel}
           />
         </label>
-        <dl>
-          <dt>Команда</dt>
-          <dd>{relay?.command}</dd>
-          <dt>Состояние</dt>
-          <dd>{relay?.state}</dd>
-          <dt>Доступность</dt>
-          <dd>{relay?.availability}</dd>
-        </dl>
+        <Template
+          key={channel}
+          channel={channel}
+          device={device}
+          templates={ctx?.templates || {}}
+          ready={setCanPublish}
+        />
         {action ? (
           <>
             <Credentials device={device} />
-            <label className="check">
-              <input type="checkbox" required />
-              Канал не дублирует другую сущность в HA
-            </label>
             <div className="note">
               <Lightbulb />
-              Проверим плату и отправим описание света брокеру. Проверить сущность можно в разделе
+              Проверим плату и отправим описание канала брокеру. Проверить сущность можно в разделе
               «Устройства и службы → MQTT».
             </div>
           </>
@@ -305,7 +412,7 @@ function Dialog({
       </>
     )
   } else if (modal.kind === 'remove') {
-    title = 'Убрать свет из HA?'
+    title = 'Убрать канал из HA?'
     action = 'Удалить публикацию'
     danger = true
     body = (
@@ -352,7 +459,10 @@ function Dialog({
             {action ? 'Отмена' : 'Закрыть'}
           </button>
           {action && (
-            <button className={danger ? 'danger' : ''} disabled={busy}>
+            <button
+              className={danger ? 'danger' : ''}
+              disabled={busy || (modal.kind === 'publish' && !canPublish)}
+            >
               {busy ? spin : null}
               {action}
             </button>
@@ -365,7 +475,7 @@ function Dialog({
 
 function App() {
   const [projects, setProjects] = useState<Summary[]>([])
-  const [edit, setEdit] = useState<{ device?: Device; id?: string }>()
+  const [edit, setEdit] = useState<{ device?: Device; id?: string; previous?: Summary }>()
   const [ctx, setCtx] = useState<Context>()
   const [devices, setDevices] = useState<Device[]>([])
   const [found, setFound] = useState<Candidate[]>([])
@@ -385,6 +495,7 @@ function App() {
     setCtx(context)
     setDevices(devices)
     setConnectionError('')
+    return devices
   }
   async function scan() {
     setScanning(true)
@@ -413,7 +524,13 @@ function App() {
   }, [notice])
 
   function access(target: Candidate) {
-    setModal({ kind: 'access', target, device: devices.find((d) => d.mac === target.mac) })
+    const device = devices.find((d) => d.mac === target.mac)
+    setModal({
+      kind: 'access',
+      target,
+      device,
+      previous: device ? projects.find((p) => p.device === device.id) : undefined,
+    })
   }
   async function submit(data: FormData) {
     if (!modal) return
@@ -433,19 +550,77 @@ function App() {
       return
     } else if (modal.kind === 'access') {
       const { ip, port, mac } = modal.target
-      await api(`devices/${mac}/adopt`, {
+      const result = await api<{
+        id: string
+        default: boolean
+        mqtt: boolean
+        warning?: string
+        project?: string
+      }>(`devices/${mac}/adopt`, {
         ip,
         port,
         mac,
         name: values.name,
         remember: data.has('remember'),
+        source: values.source || null,
+        text: values.text,
+        expected: modal.previous?.revision,
         ...auth,
       })
-      message = 'Доступ подтверждён. Зашифрованный снимок сохранён.'
+      message = result.warning || 'Доступ подтверждён. Зашифрованный снимок сохранён.'
+      const device = (await refresh()).find((d) => d.id === result.id)!
+      if (result.default || (result.mqtt && !modal.device)) {
+        setNotice(message)
+        setModal({ kind: 'operate', device, offer: { ...result, auth, message } })
+        return
+      }
+      if (result.project) setEdit({ id: result.project })
+    } else if (modal.kind === 'delete') {
+      await api(`devices/${modal.device.id}`, undefined, 'DELETE')
+      message = 'Контроллер удалён из Studio.'
+    } else if (modal.kind === 'operate') {
+      const { device, offer, project } = modal
+      const file = data.get('file') as File | null
+      const result = await api<{ message: string }>(`devices/${device.id}/operate`, {
+        ...(offer?.auth || auth),
+        snapshot: device.snapshot.id,
+        action: values.action,
+        new_password: values.new_password,
+        serial: values.serial,
+        udp: values.udp,
+        server: values.server,
+        origin: values.origin,
+        project: project?.id,
+        revision: project?.baseline,
+        image: file ? await encodeImage(file) : undefined,
+        mpu: device.snapshot.mpu,
+      })
+      message = result.message
+      if (offer?.default && offer.mqtt) {
+        const updated = (await refresh()).find((d) => d.id === device.id)!
+        const changed = values.action === 'otapwd'
+        setNotice(message)
+        setModal({
+          kind: 'operate',
+          device: updated,
+          offer: {
+            ...offer,
+            message,
+            default: !changed,
+            mqtt: changed,
+            auth: changed ? { saved: true } : offer.auth,
+          },
+        })
+        return
+      }
+      if (offer?.project) setEdit({ id: offer.project })
     } else if (modal.kind === 'publish') {
       await api(`devices/${modal.device.id}/publish`, {
         ...auth,
         key: values.key,
+        template: values.template,
+        subpath: values.subpath,
+        allow_manual: data.has('allow_manual'),
         name: values.name,
         snapshot: modal.device.snapshot.id,
       })
@@ -468,13 +643,21 @@ function App() {
   const candidates = found.filter((c) => !devices.some((d) => d.mac === c.mac && address(c) === address(d)))
   if (edit)
     return (
-      <ProjectPage
-        {...edit}
-        back={() => {
-          setEdit(undefined)
-          refresh().catch((e) => setConnectionError(errorText(e)))
-        }}
-      />
+      <>
+        <ProjectPage
+          {...edit}
+          portal={ctx?.portal}
+          back={() => {
+            setEdit(undefined)
+            refresh().catch((e) => setConnectionError(errorText(e)))
+          }}
+        />
+        {notice && (
+          <div className="toast" role="status">
+            {notice}
+          </div>
+        )}
+      </>
     )
   return (
     <>
@@ -566,13 +749,13 @@ function App() {
                       </strong>
                       <small>{date(s.created)}</small>
                     </div>
-                    {s.relays.length ? (
+                    {d.channels.length ? (
                       <button onClick={() => setModal({ kind: 'publish', device: d })}>
                         <Home />
-                        Свет в HA
+                        Опубликовать канал
                       </button>
                     ) : (
-                      <small>Нет подходящих реле в RAM</small>
+                      <small>Нет каналов MQTT в RAM</small>
                     )}
                   </div>
                   {pubs.map((pub) => (
@@ -587,7 +770,7 @@ function App() {
                           ? 'Нет связи с платой'
                           : pub.value
                             ? `Статус MQTT: ${pub.value}`
-                            : 'Нет статуса реле'}
+                            : 'Нет статуса канала'}
                       </span>
                       <button
                         className="icon"
@@ -606,20 +789,38 @@ function App() {
                       <GitFork />
                       {project ? 'Редактировать' : 'Создать проект'}
                     </button>
+                    {project && (
+                      <button onClick={() => setEdit({ device: d, previous: project })}>
+                        <RefreshCw />
+                        Импорт
+                      </button>
+                    )}
+                    <button onClick={() => setModal({ kind: 'operate', device: d, project })}>
+                      <Cpu />
+                      Управление
+                    </button>
+                    <button onClick={() => setModal({ kind: 'logs', device: d })}>
+                      <Radio />
+                      Журнал
+                    </button>
                     <button onClick={() => access(d)}>
                       <Database />
-                      Новый снимок
+                      Свойства и снимок
                     </button>
                     <button onClick={() => setModal({ kind: 'history', device: d })}>
                       <History />
                       История
                     </button>
-                    {!!d.remembered && (
+                    {!!(d.remembered || d.pending) && (
                       <button onClick={() => setModal({ kind: 'forget', device: d })}>
                         <KeyRound />
                         Забыть доступ
                       </button>
                     )}
+                    <button onClick={() => setModal({ kind: 'delete', device: d })}>
+                      <Trash2 />
+                      Удалить
+                    </button>
                   </div>
                 </article>
               )
@@ -701,10 +902,13 @@ function App() {
       </main>
       {modal && (
         <Dialog
-          key={modal.kind}
+          key={modal.kind === 'operate' ? modal.kind + modal.device.snapshot.id : modal.kind}
           modal={modal}
           ctx={ctx}
-          close={() => setModal(undefined)}
+          close={() => {
+            if (modal.kind === 'operate' && modal.offer?.project) setEdit({ id: modal.offer.project })
+            setModal(undefined)
+          }}
           submit={submit}
         />
       )}

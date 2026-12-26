@@ -11,6 +11,35 @@ import {
 export type Path = (string | number)[]
 export type Point = { x: number; y: number }
 export type Layout = Record<string, Point>
+export const drivers =
+  'DMX DMXRGBW DMXRGB PWM MBUSDIM THERMO RELAY GROUP VCTEMP MBUSVC ACHAIER SPILED MOTOR PID MBUS UARTBRDG RELAYPWM DMXRGBWW VENTS ELEVATOR COUNTER HUM MERCURY SPRINKLR'.split(
+    ' ',
+  )
+export const inputTypes: Record<number, string> = {
+  0: 'Кнопка · низкий',
+  1: 'Триггер · низкий',
+  2: 'Кнопка · высокий',
+  3: 'Триггер · высокий',
+  4: 'DHT22',
+  5: 'CCS811',
+  6: 'HDC1080',
+  7: 'Ультразвук',
+  8: 'Счётчик IRQ',
+  16: 'Uptime',
+  32: 'Энкодер',
+  64: 'Аналог · pull-up',
+  66: 'Аналог',
+  128: 'MCP · кнопка',
+  129: 'MCP · триггер',
+  130: 'MCP · высокий',
+  131: 'MCP · триггер высокий',
+}
+export const virtualInput = (t: number) => [5, 6, 16, 128, 129, 130, 131].includes(t)
+export function driver(item: unknown): number {
+  if (!Array.isArray(item)) return -1
+  const t = Array.isArray(item[0]) ? item[0][0] : item[0]
+  return typeof t === 'number' ? t : drivers.indexOf(String(t).toUpperCase())
+}
 type Obj = Record<string, unknown>
 export type Vertex = {
   id: string
@@ -18,6 +47,7 @@ export type Vertex = {
   title: string
   kind: 'input' | 'relay' | 'item' | 'missing'
   pin?: number
+  pins?: number[]
   description: string
   events: string[]
   position: Point
@@ -72,11 +102,11 @@ export function range(text: string, path: Path) {
   if (!n) throw Error('Фрагмент не найден')
   return { anchor: n.offset, head: n.offset + n.length }
 }
-function raw(text: string, path: Path) {
+export function raw(text: string, path: Path) {
   const { anchor, head } = range(text, path)
   return text.slice(anchor, head)
 }
-function replaceRaw(text: string, path: Path, s: string) {
+export function replaceRaw(text: string, path: Path, s: string) {
   const { anchor, head } = range(text, path)
   return text.slice(0, anchor) + s + text.slice(head)
 }
@@ -87,7 +117,9 @@ export function patch(text: string, path: Path, value: unknown) {
   return applyEdits(text, modify(text, path, value, {}))
 }
 export function changeInputPin(text: string, v: Vertex, pin: number) {
-  if (typeof v.path[1] === 'number') return patch(text, [...v.path, '#'], pin)
+  const explicit = at(JSON.parse(text), [...v.path, '#'])
+  if (typeof v.path[1] === 'number' || explicit !== undefined)
+    return patch(text, [...v.path, '#', ...(Array.isArray(explicit) ? [0] : [])], pin)
   const tree = parseTree(text)!
   const prop = findNodeAtLocation(tree, v.path)?.parent?.children?.[0]
   if (!prop) throw Error('Не удалось определить ключ входа')
@@ -182,19 +214,32 @@ export function projectGraph(text: string, board?: Board, hardware: Hardware = {
     'scmd3',
     'lcmd2',
     'lcmd3',
+    '+-',
+    'temp',
+    'hum',
   ]
   const duplicates = new Map<string, number>()
   let y = 30
   for (const [key, input] of Object.entries(inputs)) {
     const data = isObject(input) ? input : {}
-    const number = Array.isArray(inputs) ? data['#'] : Number(key)
+    const pins = data['#'] ?? (Array.isArray(inputs) ? undefined : Number(key))
+    const number = Array.isArray(pins) ? pins[0] : pins
+    const type = Number(data.T ?? 0)
     const pin = typeof number === 'number' && Number.isInteger(number) ? number : undefined
     const path: Path = ['in', Array.isArray(inputs) ? Number(key) : key]
     const anchor = `in:${pin ?? key}`
     const index = duplicates.get(anchor) || 0
     duplicates.set(anchor, index + 1)
     const id = anchor + ':' + index
-    const events = isObject(input) ? eventKeys.filter((e, i) => i < 4 || e in data) : []
+    const events = isObject(input)
+      ? eventKeys.filter(
+          (e, i) =>
+            i < 4 ||
+            e in data ||
+            (type === 32 && e === '+-') ||
+            ([4, 6].includes(type) && ['temp', 'hum'].includes(e)),
+        )
+      : []
     const title = pin == null ? `Вход ${key}` : `Вход ${pin}`
     vertices.push({
       id,
@@ -202,7 +247,12 @@ export function projectGraph(text: string, board?: Board, hardware: Hardware = {
       title,
       kind: 'input',
       pin,
-      description: 'emit' in data ? 'emit · JSON' : `T = ${data.T ?? 0}`,
+      pins: virtualInput(type)
+        ? []
+        : Array.isArray(pins)
+          ? pins.slice(0, type === 32 ? 3 : 1).filter(Number.isInteger)
+          : undefined,
+      description: `${inputTypes[type] || 'Вход'} · T=${type}${data.emit ? ' · emit' : ''}`,
       events,
       position: { x: 36, y },
     })
@@ -241,9 +291,14 @@ export function projectGraph(text: string, board?: Board, hardware: Hardware = {
   for (const id of names) {
     const key = id.slice(5),
       item = items[key]
-    const relay = Array.isArray(item) && item[0] === 6
+    const type = driver(item)
+    const relay = type === 6
     const missing = !Object.hasOwn(items, key)
-    const pin = relay && Number.isInteger(item[1]) ? item[1] : undefined
+    const arg = Array.isArray(item) ? item[1] : undefined
+    const pins = [3, 6, 16].includes(type)
+      ? (Array.isArray(arg) ? arg.slice(0, type === 3 ? arg.length : 1) : [arg]).filter(Number.isInteger)
+      : []
+    const pin = pins[0]
     const row = targetRows.get(id)
     if (row != null) previous = Math.max(row, previous + 130)
     const position =
@@ -261,11 +316,12 @@ export function projectGraph(text: string, board?: Board, hardware: Hardware = {
       path: ['items', key],
       kind: missing ? 'missing' : relay ? 'relay' : 'item',
       pin,
+      pins,
       description: missing
         ? 'Нет такого item'
         : relay
           ? 'Реле · тип 6'
-          : `Драйвер ${Array.isArray(item) && typeof item[0] === 'number' ? item[0] : 'JSON'}`,
+          : `${drivers[type] || 'Драйвер'} · ${type < 0 ? 'JSON' : type}`,
       events: [],
       position,
     })
@@ -274,12 +330,13 @@ export function projectGraph(text: string, board?: Board, hardware: Hardware = {
   }
   const occupied = new Map<number, string>()
   for (const v of vertices) {
-    if (v.pin == null) continue
-    const n = Math.abs(v.pin)
-    if (occupied.has(n)) issues.push(`MPU ${n}: ${occupied.get(n)} и ${v.title}`)
-    if (board?.reserved.includes(n) || hardware.protected?.includes(n) || n === hardware.cs)
-      issues.push(`MPU ${n}: зарезервирован`)
-    occupied.set(n, v.title)
+    for (const pin of v.pins ?? (v.pin == null ? [] : [v.pin])) {
+      const n = Math.abs(pin)
+      if (occupied.has(n)) issues.push(`MPU ${n}: ${occupied.get(n)} и ${v.title}`)
+      if (board?.reserved.includes(n) || hardware.protected?.includes(n) || n === hardware.cs)
+        issues.push(`MPU ${n}: зарезервирован`)
+      occupied.set(n, v.title)
+    }
   }
   return { doc, vertices, wires, issues, occupied }
 }

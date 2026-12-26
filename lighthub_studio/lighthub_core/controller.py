@@ -8,6 +8,7 @@ from urllib.parse import parse_qs, urlsplit
 import httpx
 
 from . import StudioError
+from .channels import DEFAULTS, driver
 from .network import valid_mac
 
 
@@ -29,8 +30,7 @@ def decode(raw):
     raise StudioError("Контроллер вернул повреждённый или неподдерживаемый JSON.")
 
 
-def relays(config, info):
-    """Only direct CH_RELAY items, with an unambiguous addressed MQTT route."""
+def channels(config, info):
     brokers = config.get("mqtt")
     topics = config.get("topics", {})
     if not isinstance(brokers, list) or not brokers or not isinstance(topics, dict):
@@ -56,18 +56,19 @@ def relays(config, info):
     if not isinstance(build, dict) or not isinstance(build.get("protected", []), list):
         return []
     protected = build.get("protected", [])
-    for key, item in config["items"].items():
-        if not (
-            segment(key)
-            and isinstance(item, list)
-            and len(item) >= 2
-            and type(item[0]) is int
-            and item[0] == 6
-            and type(item[1]) is int
-        ):
+    for key, item in config.get("items", {}).items():
+        if not segment(key) or not isinstance(item, list) or not item:
             continue
-        pin = abs(item[1])
-        if not pin or pin in protected or (info["mpu"] == "due" and pin >= 79) or pin > 255:
+        typ = driver(item)
+        if type(typ) is not int:
+            continue
+        pin = item[1] if typ in (3, 6) and len(item) > 1 and type(item[1]) is int else None
+        if typ == 6 and (
+            not pin
+            or abs(pin) in protected
+            or abs(pin) == info.get("cs")
+            or abs(pin) > (78 if info["mpu"] == "due" else 255)
+        ):
             continue
         command = f"{prefix}/{key}"
         state = f"{root}/{out}/{key}"
@@ -76,7 +77,10 @@ def relays(config, info):
         result.append(
             {
                 "key": key,
-                "pin": item[1],
+                "pin": pin,
+                "type": typ,
+                "template": DEFAULTS[typ] if 0 <= typ < len(DEFAULTS) else "sensor",
+                "broadcast": broadcast,
                 "command": command,
                 "state": state,
                 "availability": prefix + "/$state",
@@ -84,6 +88,12 @@ def relays(config, info):
             }
         )
     return result
+
+
+def relays(config, info):
+    return [
+        c for c in channels(config, info) if c["type"] == 6 and config["items"][c["key"]][0] == 6
+    ]
 
 
 @dataclass
@@ -125,10 +135,15 @@ class Snapshot:
 
 @asynccontextmanager
 async def connection(network, ip, port, mac):
-    transport = httpx.AsyncHTTPTransport(local_address=network.route(ip), trust_env=False)
+    ip = await network.manual(ip)
+    try:
+        local = network.route(ip)
+    except StudioError:
+        local = None
+    transport = httpx.AsyncHTTPTransport(local_address=local, trust_env=False)
     try:
         async with (
-            asyncio.timeout(30),
+            asyncio.timeout(150),
             httpx.AsyncClient(
                 base_url=f"http://{ip}:{port}",
                 transport=transport,
@@ -197,8 +212,6 @@ async def capture(network, ip, port, mac, auth):
         before = await info()
         flash = await read("/config.json") if before["stored"] == "present" else None
         ram = await read("/ram/") if before["active"] else None
-        if not (flash or ram):
-            raise StudioError("Доступ подтверждён, но нет доступной конфигурации для импорта.")
         if before != await info():
             raise StudioError("Во время чтения изменилась конфигурация. Повторите импорт.", 409)
         return Snapshot(before, flash, ram)

@@ -1,4 +1,5 @@
 import asyncio
+import base64
 import sqlite3
 from contextlib import asynccontextmanager, suppress
 from pathlib import Path
@@ -11,11 +12,17 @@ from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 from lighthub_core import StudioError
 from lighthub_core.broker import Broker
-from lighthub_core.controller import capture, connection
+from lighthub_core.channels import TEMPLATES, render
+from lighthub_core.controller import capture, channels, connection, decode
+from lighthub_core.maintenance import maintain, portal
 from lighthub_core.network import Network
 from lighthub_core.projects import BOARDS, Projects
 from lighthub_core.store import Store
+from lighthub_core.transfer import Point, export_history, import_history, pack, unpack
 from pydantic import BaseModel, ConfigDict, Field, SecretStr, StringConstraints
+
+from .homeassistant import HomeAssistant
+from .logs import Logs
 
 Name = Annotated[
     str,
@@ -27,7 +34,7 @@ Name = Annotated[
 
 class Address(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    ip: str = Field(max_length=15)
+    ip: str = Field(max_length=253)
     port: int = Field(default=80, ge=1, le=65535)
     mac: str | None = Field(default=None, pattern=r"^[A-F0-9]{12}$")
 
@@ -48,28 +55,59 @@ class Access(BaseModel):
 class Import(Address, Access):
     name: Name
     remember: bool = False
+    source: Literal["file", "portal", "flash", "ram"] | None = None
+    text: str | None = Field(default=None, max_length=262144)
+    expected: int | None = Field(default=None, ge=1)
 
 
-class Publish(Access):
+class Selection(BaseModel):
     key: Name
-    name: Name
     snapshot: str
+    template: str | None = None
+    subpath: str = Field(default="", max_length=50)
+
+
+class Publish(Access, Selection):
+    name: Name
+    allow_manual: bool = False
+
+
+class Operation(Access):
+    snapshot: str
+    action: Literal["reboot", "load", "get", "log", "pwd", "otapwd", "push", "restore", "firmware"]
+    new_password: SecretStr = SecretStr("")
+    serial: int = Field(default=7, ge=0, le=9)
+    udp: int = Field(default=0, ge=0, le=9)
+    server: str = Field(default="", max_length=31)
+    project: str = ""
+    revision: int | None = None
+    origin: str = ""
+    mpu: str = ""
+    image: str = Field(default="", max_length=4194304)
 
 
 class NewProject(BaseModel):
     name: Name
-    source: Literal["empty", "example", "flash", "ram", "file"]
+    source: Literal["empty", "example", "flash", "ram", "file", "portal"]
+    expected: int | None = Field(default=None, ge=1)
     device: str | None = None
     snapshot: str | None = None
     text: str | None = Field(default=None, max_length=262144)
 
 
-class Point(BaseModel):
-    x: float = Field(ge=-1000000, le=1000000)
-    y: float = Field(ge=-1000000, le=1000000)
+class Transfer(BaseModel):
+    password: SecretStr = Field(min_length=12, max_length=256)
+    expected: int | None = Field(default=None, ge=1)
+
+
+class Restore(Transfer):
+    name: Name
+    device: str | None = None
+    archive: str = Field(max_length=11184900)
 
 
 class Draft(BaseModel):
+    base: int | None = Field(default=None, ge=1)
     revision: int = Field(ge=1)
     text: str = Field(max_length=524288)
     layout: dict[str, Point] = Field(max_length=4096)
@@ -85,16 +123,23 @@ def create_app(path, options, dev=False):
     store = Store(path)
     projects = Projects(store)
     network = Network(options.get("interface_ip"))
-    broker = Broker(store, options)
+    ha = HomeAssistant(options)
+    broker = Broker(store, options, ha)
+    logs = Logs()
+    portal_url = options.get("portal_url", "http://lighub.com/cnf")
     operations = asyncio.Lock()
+    transfers = asyncio.Lock()
     scan_task = None
 
     @asynccontextmanager
     async def lifespan(app):
+        await logs.start(options)
         task = asyncio.create_task(broker.run())
         try:
             yield
         finally:
+            if logs.transport:
+                logs.transport.close()
             task.cancel()
             with suppress(asyncio.CancelledError):
                 await task
@@ -143,6 +188,8 @@ def create_app(path, options, dev=False):
             "mqtt": broker.status,
             "publications": broker.view(),
             "sync_failed": broker.sync_failed,
+            "portal": portal_url,
+            "templates": TEMPLATES,
         }
 
     @app.get("/api/v1/devices")
@@ -159,16 +206,41 @@ def create_app(path, options, dev=False):
 
     @app.post("/api/v1/projects")
     async def create(data: NewProject):
+        if data.source == "portal":
+            data.text = await portal(portal_url, store.get(data.device)["mac"])
         return projects.create(**data.model_dump())
 
     @app.get("/api/v1/projects/{pid}")
     async def read_project(pid: str, revision: int | None = None):
         return projects.read(pid, revision)
 
+    @app.post("/api/v1/projects/{pid}/backup")
+    async def backup(pid: str, data: Transfer):
+        async with transfers:
+            raw = export_history(projects, pid, data.expected)
+            blob = await asyncio.to_thread(pack, raw, data.password.get_secret_value())
+            return {"archive": base64.b64encode(blob).decode()}
+
+    @app.post("/api/v1/restore")
+    async def restore(data: Restore):
+        async with transfers:
+            try:
+                blob = base64.b64decode(data.archive, validate=True)
+            except ValueError:
+                raise StudioError("Неверный файл .lhbak.") from None
+            archive = await asyncio.to_thread(unpack, blob, data.password.get_secret_value())
+            return import_history(projects, archive, data.name, data.device, data.expected)
+
     @app.put("/api/v1/projects/{pid}")
     async def save_project(pid: str, data: Draft):
         return projects.save(
-            pid, data.revision, data.text, data.model_dump()["layout"], data.board, data.approve
+            pid,
+            data.revision,
+            data.text,
+            data.model_dump()["layout"],
+            data.board,
+            data.approve,
+            data.base,
         )
 
     @app.get("/api/v1/discovery")
@@ -193,15 +265,60 @@ def create_app(path, options, dev=False):
         async with operations:
             existing = next((d for d in store.devices() if d["mac"] == mac), None)
             row = store.get(existing["id"]) if existing else None
-            auth = data.credentials(store, row)
-            snap = await capture(network, data.ip, data.port, mac, auth)
+            pending = store.pending(row["id"]) if row else None
+            auth = pending if pending and data.saved else data.credentials(store, row)
+            ip = await network.manual(data.ip)
+            snap = await capture(network, ip, data.port, mac, auth)
             if existing and existing["snapshot"]["mpu"] != snap.info["mpu"]:
                 raise StudioError("Устройство с этим MAC имеет другой MPU.", 409)
-            return {
-                "id": store.save(
-                    snap, data.name, data.ip, data.port, auth if data.remember else None
-                )
+            if data.source == "portal":
+                data.text = await portal(portal_url, mac)
+            if data.source == "file":
+                decode(data.text or "")
+            device = store.save(
+                snap, data.name, ip, data.port, auth if data.remember or auth == pending else None
+            )
+            if pending and auth == pending:
+                store.set_credentials(device, auth)
+            result = {
+                "id": device,
+                "default": auth == ("arduino", "password"),
+                "mqtt": bool(ha.mqtt_password(snap)),
             }
+            if data.source:
+                try:
+                    p = projects.create(
+                        data.name,
+                        device,
+                        data.source,
+                        store.get(device)["latest"],
+                        data.text,
+                        data.expected,
+                    )
+                    result["project"] = p["id"]
+                except StudioError as exc:
+                    result["warning"] = "Снимок сохранён, проект не импортирован: " + exc.message
+            return result
+
+    @app.delete("/api/v1/devices/{device}")
+    async def delete(device: str):
+        async with operations, broker.lock:
+            store.forget_device(device)
+
+    @app.get("/api/v1/devices/{device}/logs")
+    async def log_view(device: str):
+        return logs.view(store.get(device), broker)
+
+    @app.post("/api/v1/devices/{device}/operate")
+    async def operate(device: str, data: Operation):
+        async with operations:
+            row = store.get(device)
+            auth = data.credentials(store, row)
+            try:
+                image = base64.b64decode(data.image, validate=True)
+            except ValueError:
+                raise StudioError("Неверный формат образа.") from None
+            return {"message": await maintain(store, projects, network, ha, row, auth, data, image)}
 
     @app.get("/api/v1/devices/{device}/snapshots")
     async def history(device: str):
@@ -212,23 +329,52 @@ def create_app(path, options, dev=False):
         async with operations:
             with store.db:
                 store.db.execute("UPDATE device SET auth=NULL WHERE id=?", (device,))
+                store.db.execute("DELETE FROM pending_access WHERE device=?", (device,))
+
+    def selected(device, data):
+        snap = store.snapshot(device)
+        channel = (
+            next((c for c in channels(decode(snap.ram), snap.info) if c["key"] == data.key), None)
+            if snap.ram
+            else None
+        )
+        if not channel or store.get(device)["latest"] != data.snapshot:
+            raise StudioError("Канал или снимок изменился. Обновите страницу.", 409)
+        return channel
+
+    @app.post("/api/v1/devices/{device}/preview")
+    async def preview(device: str, data: Selection):
+        channel = selected(device, data)
+        domain, fields = render(channel, data.template, data.subpath)
+        await asyncio.to_thread(ha.refresh)
+        return {
+            "domain": domain,
+            "fields": fields,
+            "matches": ha.matches(fields, channel["broadcast"]),
+            "status": ha.status,
+            "skip": ha.skip,
+        }
 
     @app.post("/api/v1/devices/{device}/publish")
     async def publish(device: str, data: Publish):
         async with operations:
             row = store.get(device)
             last = store.history(device, 1)[0]
-            relay = next((r for r in last["relays"] if r["key"] == data.key), None)
-            if not relay or data.snapshot != last["id"]:
-                raise StudioError("Канал или снимок изменился. Обновите страницу.", 409)
+            relay = selected(device, data)
             auth = data.credentials(store, row)
             snap = await capture(network, row["ip"], row["port"], row["mac"], auth)
             now = snap.summary()
-            if relay not in now["relays"] or any(now[k] != last[k] for k in ("etag", "mpu", "fw")):
+            if (
+                not snap.ram
+                or relay not in channels(decode(snap.ram), snap.info)
+                or any(now[k] != last[k] for k in ("etag", "mpu", "fw"))
+            ):
                 raise StudioError(
-                    "Ревизия или параметры реле изменились. Сделайте новый снимок.", 409
+                    "Ревизия или параметры канала изменились. Сделайте новый снимок.", 409
                 )
-            await broker.publish(row, now, relay, data.name)
+            await broker.publish(
+                row, now, relay, data.name, data.template, data.subpath, data.allow_manual
+            )
 
     @app.delete("/api/v1/devices/{device}/publications/{key}")
     async def remove(device: str, key: str):

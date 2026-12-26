@@ -21,6 +21,13 @@ import { sources, type Project, type DocumentState } from './projects'
 import Canvas from './Canvas'
 import {
   at,
+  drivers,
+  driver,
+  inputTypes,
+  virtualInput,
+  raw,
+  replaceRaw,
+  isObject,
   boardOf,
   changeInputPin,
   connect,
@@ -32,6 +39,7 @@ import {
   range,
   removeWire,
   type Boards,
+  type Point,
   type Path,
   type Wire,
 } from './logic'
@@ -42,7 +50,101 @@ const commands = ['TOGGLE', 'ON', 'OFF', 'HALT']
 const modes = { graph: 'Схема', split: 'Вместе', json: 'JSON' }
 type Mode = keyof typeof modes
 type Panel = 'input' | 'relay' | 'versions' | 'inspect' | 'board'
-const stateOf = ({ text, layout, board }: Project): DocumentState => ({ text, layout, board })
+const stateOf = ({ text, layout, board, base }: Project): DocumentState => ({ text, layout, board, base })
+const examples = [
+  '1',
+  '10',
+  '15',
+  '9',
+  '[96,0,0,255]',
+  '[24,33]',
+  '25',
+  '["lamp1","lamp2"]',
+  '"fm"',
+  '[96,"fan"]',
+  '1',
+  '[7,8]',
+  '[9,10,11,0,255,30000]',
+  '[1,0.05,0,1,60,0,0,255]',
+  '[96,"template",{}]',
+  '{"baud":9600}',
+  '[22,60]',
+  '30',
+  '{}',
+  '{"serial":"8N1","baud":19200}',
+  '0',
+  '[[13,14,15,120,15,50,5,25],{}]',
+  '[1,9600,"8N1",2,""]',
+  '{}',
+]
+function DriverFields({ initial = 6, argument }: { initial?: number; argument?: string }) {
+  const [type, setType] = useState(initial)
+  return (
+    <>
+      <label>
+        Драйвер
+        <select name="driver" value={type} onChange={(e) => setType(Number(e.target.value))}>
+          {!drivers[initial] && <option value={initial}>Тип {initial}</option>}
+          {drivers.map((name, i) => (
+            <option value={i} key={name}>
+              {i} · {name}
+            </option>
+          ))}
+        </select>
+      </label>
+      <label>
+        {type === 6
+          ? 'Пин MPU · минус для инверсии'
+          : type === 3
+            ? 'Пин PWM или массив пинов'
+            : 'Аргумент драйвера · JSON'}
+        <textarea
+          key={type}
+          rows={type === 6 ? 1 : 3}
+          name="arg"
+          required
+          defaultValue={initial === type ? argument : undefined}
+          placeholder={examples[type]}
+        />
+      </label>
+      <small>Пример: {examples[type] || 'см. описание драйвера'}</small>
+    </>
+  )
+}
+function InputFields({ initial = 0, emit = '' }: { initial?: number; emit?: string }) {
+  const [type, setType] = useState(initial)
+  return (
+    <>
+      <label>
+        Тип входа
+        <select name="type" value={type} onChange={(e) => setType(Number(e.target.value))}>
+          {!inputTypes[initial] && <option value={initial}>T={initial}</option>}
+          {Object.entries(inputTypes).map(([k, v]) => (
+            <option key={k} value={k}>
+              {v} · {k}
+            </option>
+          ))}
+        </select>
+      </label>
+      {type === 32 && initial !== 32 && (
+        <label>
+          Пины A и B энкодера
+          <input name="ab" pattern="[0-9]+,[0-9]+" placeholder="4,5" required />
+        </label>
+      )}
+      <label>
+        Публикация emit
+        <input name="emit" defaultValue={emit} placeholder="Необязательно" />
+      </label>
+    </>
+  )
+}
+function encoder(data: FormData, pin: number) {
+  const pair = String(data.get('ab')).split(',').map(Number)
+  if (pair.some((n) => n < 1 || n > 255) || new Set([pin, ...pair]).size !== 3)
+    throw Error('Проверьте пины энкодера')
+  return [pin, ...pair]
+}
 const same = (a: DocumentState, b: DocumentState) =>
   a.text === b.text && a.board === b.board && JSON.stringify(a.layout) === JSON.stringify(b.layout)
 
@@ -184,6 +286,7 @@ export default function Editor({
         'PUT',
       )
       setProject(next)
+      setHistory(history.map((s, i) => (i === index ? stateOf(next) : s)))
       setMessage(approve ? `Утверждён эталон ${next.revision}` : 'Черновик сохранён')
     } catch (e) {
       setError((e as Error).message)
@@ -204,6 +307,38 @@ export default function Editor({
       setBusy(false)
     }
   }
+  async function backup(e: FormEvent<HTMLFormElement>) {
+    e.preventDefault()
+    const form = e.currentTarget
+    const data = new FormData(form)
+    if (data.get('password') !== data.get('repeat')) {
+      setError('Пароли архива не совпадают')
+      return
+    }
+    setBusy(true)
+    setError('')
+    try {
+      const { archive } = await api<{ archive: string }>(`projects/${project.id}/backup`, {
+        expected: project.revision,
+        password: data.get('password'),
+      })
+      const link = document.createElement('a')
+      link.href = URL.createObjectURL(
+        new Blob([Uint8Array.from(atob(archive), (c) => c.charCodeAt(0))], {
+          type: 'application/octet-stream',
+        }),
+      )
+      link.download = `LightHub-${project.name}-${project.revision}.lhbak`
+      link.click()
+      setTimeout(() => URL.revokeObjectURL(link.href), 30000)
+      form.reset()
+      setMessage('Зашифрованный архив подготовлен')
+    } catch (e) {
+      setError((e as Error).message)
+    } finally {
+      setBusy(false)
+    }
+  }
   if (!graph)
     return (
       <main className="wrap">
@@ -212,6 +347,55 @@ export default function Editor({
       </main>
     )
   const targets = graph.vertices.filter((v) => v.kind === 'relay' || v.kind === 'item')
+  const spec = vertex ? at(graph.doc, vertex.path) : undefined
+  function drop(index: number, point?: Point) {
+    const row = board?.pins[index]
+    if (
+      !row ||
+      board?.evidence !== 'published' ||
+      locked ||
+      row[1] == null ||
+      ['ref', 'bus'].includes(row[2])
+    )
+      return
+    const [name, pin, type] = row
+    if (
+      graph!.occupied.has(pin) ||
+      board.reserved.includes(pin) ||
+      hw.protected?.includes(pin) ||
+      hw.cs === pin
+    ) {
+      setError(`MPU ${pin} занят`)
+      return
+    }
+    const output = type.startsWith('power') || type === 'io_pwm'
+    const key = name.replace(/[^a-zA-Z0-9_]/g, '_')
+    const array = Array.isArray(graph!.doc.in)
+    if (
+      output
+        ? Object.hasOwn(graph!.doc.items || {}, key)
+        : !array && Object.hasOwn(graph!.doc.in || {}, String(pin))
+    ) {
+      setError('Имя уже занято')
+      return
+    }
+    const id = output ? `item:${key}` : `in:${pin}:0`
+    try {
+      const updated = output
+        ? patch(text, ['items', key], [type.includes('pwm') ? 3 : 6, pin])
+        : patch(text, ['in', array ? (graph!.doc.in as unknown[]).length : String(pin)], {
+            ...(array ? { '#': pin } : {}),
+            T: type === 'analog' ? 66 : type.startsWith('opto') ? 2 : 0,
+          })
+      projectGraph(updated, board, hw)
+      change({ text: updated, layout: point ? { ...layout, [id]: point } : layout })
+      if (mode === 'json') setMode('graph')
+      setSelected(id)
+      if (!point) setFocus({ id })
+    } catch (e) {
+      setError((e as Error).message)
+    }
+  }
   const pins =
     board?.pins.filter(
       (p) => p[1] != null && (panel === 'input' ? p[2].startsWith('opto') : p[2].startsWith('power')),
@@ -223,15 +407,20 @@ export default function Editor({
     const key = String(data.get('key') || '').trim()
     const input = panel === 'input'
     if (
-      graph!.occupied.has(pin) ||
-      board?.reserved.includes(pin) ||
-      hw.protected?.includes(pin) ||
-      pin === hw.cs
+      input &&
+      !virtualInput(Number(data.get('type'))) &&
+      (graph!.occupied.has(pin) ||
+        board?.reserved.includes(pin) ||
+        hw.protected?.includes(pin) ||
+        pin === hw.cs)
     ) {
       setError(`Пин ${pin} занят или зарезервирован`)
       return
     }
-    if (!input && Object.hasOwn(graph!.doc.items || {}, key)) {
+    if (
+      (!input && Object.hasOwn(graph!.doc.items || {}, key)) ||
+      (input && !Array.isArray(graph!.doc.in) && Object.hasOwn(graph!.doc.in || {}, String(pin)))
+    ) {
       setError('Канал уже существует')
       return
     }
@@ -240,13 +429,21 @@ export default function Editor({
       ? ['in', array ? (graph!.doc.in as unknown[]).length : String(pin)]
       : ['items', key]
     operate(() => {
+      const emit = String(data.get('emit') || '')
       const value = input
-        ? { ...(array ? { '#': pin } : {}), T: Number(data.get('type')) }
-        : [6, data.has('invert') ? -pin : pin]
-      const updated = patch(text, path, value)
-      const v = projectGraph(updated).vertices.find(
-        (v) => v.kind === (input ? 'input' : 'relay') && Math.abs(v.pin!) === pin,
-      )
+        ? {
+            ...(data.has('ab') ? { '#': encoder(data, pin) } : array ? { '#': pin } : {}),
+            T: Number(data.get('type')),
+            ...(emit ? { emit } : {}),
+          }
+        : [Number(data.get('driver')), null]
+      let updated = patch(text, path, value)
+      if (!input) {
+        const arg = String(data.get('arg'))
+        JSON.parse(arg)
+        updated = replaceRaw(updated, [...path, 1], arg)
+      }
+      const v = projectGraph(updated).vertices.find((v) => v.path[0] === path[0] && v.path[1] === path[1])
       if (!v) throw Error('Не удалось создать узел')
       if (mode === 'json') setMode('graph')
       setSelected(v.id)
@@ -431,7 +628,7 @@ export default function Editor({
         </button>
         <button disabled={locked} onClick={() => setPanel('relay')}>
           <Lightbulb />
-          Реле +
+          Канал +
         </button>
         <button onClick={() => setPanel('board')}>
           <CircuitBoard />
@@ -477,6 +674,7 @@ export default function Editor({
               select={choose}
               move={(id, p) => change({ layout: { ...layout, [id]: p } })}
               link={link}
+              drop={drop}
             />
           )}
           {code && (
@@ -496,46 +694,46 @@ export default function Editor({
           <fieldset disabled={locked && panel !== 'versions'}>
             {panel === 'input' || panel === 'relay' ? (
               <form key={panel} onSubmit={add}>
-                <h3>{panel === 'input' ? 'Добавить вход' : 'Добавить реле'}</h3>
+                <h3>{panel === 'input' ? 'Добавить вход' : 'Добавить канал'}</h3>
                 {panel === 'relay' && (
-                  <label>
-                    Имя item
-                    <input name="key" pattern="[A-Za-z0-9_]+" maxLength={40} required placeholder="door" />
-                  </label>
+                  <>
+                    <label>
+                      Имя item
+                      <input
+                        name="key"
+                        pattern="[A-Za-z0-9_]+"
+                        maxLength={40}
+                        required
+                        placeholder="door"
+                      />
+                    </label>
+                    <DriverFields />
+                  </>
                 )}
-                <label>
-                  Пин MPU
-                  <input
-                    required
-                    name="pin"
-                    type="number"
-                    min={1}
-                    max={255}
-                    list="pin-options"
-                    placeholder={panel === 'input' ? '42' : '25'}
-                  />
-                </label>
-                <datalist id="pin-options">
-                  {board?.evidence === 'published' &&
-                    pins.map((p) => (
-                      <option key={p[0]} value={p[1]!}>
-                        {p[0]} · {p[3]}
-                      </option>
-                    ))}
-                </datalist>
-                {panel === 'input' ? (
-                  <label>
-                    Активный уровень
-                    <select name="type">
-                      <option value="0">Низкий · T=0</option>
-                      <option value="2">Высокий · T=2</option>
-                    </select>
-                  </label>
-                ) : (
-                  <label className="check">
-                    <input name="invert" type="checkbox" />
-                    Инверсия
-                  </label>
+                {panel === 'input' && (
+                  <>
+                    <InputFields />
+                    <label>
+                      Пин или номер входа
+                      <input
+                        required
+                        name="pin"
+                        type="number"
+                        min={0}
+                        max={255}
+                        list="pin-options"
+                        placeholder="42"
+                      />
+                    </label>
+                    <datalist id="pin-options">
+                      {board?.evidence === 'published' &&
+                        pins.map((p) => (
+                          <option key={p[0]} value={p[1]!}>
+                            {p[0]} · {p[3]}
+                          </option>
+                        ))}
+                    </datalist>
+                  </>
                 )}
                 <button>Добавить</button>
               </form>
@@ -555,15 +753,34 @@ export default function Editor({
                   </select>
                 </label>
                 {board?.note && <p className="warn">{board.note} Только предпросмотр.</p>}
-                {board?.pins.map(([name, pin, type, x, contact, returns, alias]) => {
-                  const v = graph.vertices.find((v) => v.pin != null && Math.abs(v.pin) === pin)
+                {board?.evidence === 'published' && (
+                  <p>
+                    Перетащите свободный контакт на схему или нажмите на него. Занятые контакты откроют
+                    узел.
+                  </p>
+                )}
+                {board?.pins.map(([name, pin, type, x, contact, returns, alias], index) => {
+                  const v = graph.vertices.find((v) => pin != null && graph.occupied.get(pin) === v.title)
+                  const available =
+                    !v &&
+                    board.evidence === 'published' &&
+                    pin != null &&
+                    !['ref', 'bus'].includes(type) &&
+                    !board.reserved.includes(pin) &&
+                    !hw.protected?.includes(pin) &&
+                    hw.cs !== pin
                   return (
                     <button
                       key={name + x + contact}
                       className={'pin-row' + (v ? ' used' : '')}
                       type="button"
-                      disabled={!v}
-                      onClick={() => v && choose(v.id, true)}
+                      disabled={!v && !available}
+                      draggable={available}
+                      onDragStart={(e) => {
+                        e.dataTransfer.effectAllowed = 'copy'
+                        e.dataTransfer.setData('application/lighthub-pin', String(index))
+                      }}
+                      onClick={() => (v ? choose(v.id, true) : drop(index))}
                     >
                       <strong>
                         {name} · {x}
@@ -583,6 +800,40 @@ export default function Editor({
             ) : panel === 'versions' ? (
               <>
                 <h3>Версии проекта</h3>
+                <details>
+                  <summary>Экспорт .lhbak</summary>
+                  <form onSubmit={backup}>
+                    <p>
+                      Все сохранённые версии, включая пароли внутри JSON. Укажите отдельный пароль архива
+                      (от 12 символов).
+                    </p>
+                    <label>
+                      Пароль архива
+                      <input
+                        type="password"
+                        name="password"
+                        required
+                        minLength={12}
+                        maxLength={256}
+                        autoComplete="new-password"
+                      />
+                    </label>
+                    <label>
+                      Ещё раз
+                      <input
+                        type="password"
+                        name="repeat"
+                        required
+                        minLength={12}
+                        maxLength={256}
+                        autoComplete="new-password"
+                      />
+                    </label>
+                    <button className="secondary" disabled={busy || dirty}>
+                      {dirty ? 'Сначала сохраните проект' : 'Скачать .lhbak'}
+                    </button>
+                  </form>
+                </details>
                 <p>Открытие версии меняет только черновик. Для записи в историю нажмите «Сохранить».</p>
                 <button
                   disabled={
@@ -617,6 +868,30 @@ export default function Editor({
                   {vertex.description}
                   {vertex.pin != null && ` · ${pinName(board, vertex.pin)}`}
                 </p>
+                {vertex.kind === 'input' && isObject(spec) && (
+                  <form
+                    key={vertex.id + JSON.stringify([spec.T, spec.emit])}
+                    onSubmit={(e) => {
+                      e.preventDefault()
+                      const data = new FormData(e.currentTarget)
+                      operate(() => {
+                        const emit = String(data.get('emit') || '')
+                        let updated = patch(text, [...vertex.path, 'T'], Number(data.get('type')))
+                        if (data.has('ab'))
+                          updated = patch(updated, [...vertex.path, '#'], encoder(data, vertex.pin!))
+                        if (emit || typeof spec.emit === 'string')
+                          updated = patch(updated, [...vertex.path, 'emit'], emit || undefined)
+                        return updated
+                      })
+                    }}
+                  >
+                    <InputFields
+                      initial={Number(spec.T ?? 0)}
+                      emit={typeof spec.emit === 'string' ? spec.emit : ''}
+                    />
+                    <button>Применить тип</button>
+                  </form>
+                )}
                 {vertex.kind === 'input' && vertex.pin != null && (
                   <form
                     key={vertex.id + ':pin'}
@@ -688,27 +963,29 @@ export default function Editor({
                     <button disabled={!targets.length}>Связать</button>
                   </form>
                 )}
-                {vertex.kind === 'relay' && (
+                {vertex.kind !== 'input' && Array.isArray(spec) && spec.length > 1 && parsed.graph && (
                   <form
-                    key={vertex.id + ':' + vertex.pin}
+                    key={vertex.id + ':' + JSON.stringify(spec.slice(0, 2))}
                     onSubmit={(e) => {
                       e.preventDefault()
                       const d = new FormData(e.currentTarget)
-                      operate(() => patch(text, [...vertex.path, 1], Number(d.get('pin'))))
+                      operate(() => {
+                        const arg = String(d.get('arg'))
+                        JSON.parse(arg)
+                        const updated = replaceRaw(text, [...vertex.path, 1], arg)
+                        const type = Number(d.get('driver'))
+                        return type === driver(spec)
+                          ? updated
+                          : patch(
+                              updated,
+                              [...vertex.path, 0, ...(Array.isArray(spec[0]) ? [0] : [])],
+                              type,
+                            )
+                      })
                     }}
                   >
-                    <label>
-                      Пин MPU · минус для инверсии
-                      <input
-                        name="pin"
-                        type="number"
-                        min="-255"
-                        max="255"
-                        required
-                        defaultValue={vertex.pin}
-                      />
-                    </label>
-                    <button>Изменить пин</button>
+                    <DriverFields initial={driver(spec)} argument={raw(text, [...vertex.path, 1])} />
+                    <button>Применить параметры</button>
                   </form>
                 )}
                 {graph.wires
@@ -735,10 +1012,12 @@ export default function Editor({
                 <h3>Инспектор</h3>
                 <p>Протяните линию от события входа к каналу. Выберите линию, чтобы задать команду.</p>
                 <p>На телефоне нажмите на вход и выберите канал в инспекторе.</p>
-                <p>
-                  Схема и JSON меняют один черновик. Разделы ⟪Studio: …⟫ хранятся отдельно, их менять
-                  нельзя.
-                </p>
+                <p>Все разделы JSON доступны. Для замены пароля впишите значение вместо ⟪secret:…⟫.</p>
+                {Object.keys(graph.doc).map((key) => (
+                  <button key={key} className="pin-row" onClick={() => show([key])}>
+                    {key} → JSON
+                  </button>
+                ))}
               </>
             )}
           </fieldset>

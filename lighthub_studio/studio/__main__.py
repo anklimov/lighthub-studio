@@ -25,6 +25,7 @@ def supervisor(options):
             try:
                 mqtt = client.get("/services/mqtt").raise_for_status().json()["data"]
                 options.update(
+                    supervisor_mqtt=True,
                     mqtt_host=mqtt["host"],
                     mqtt_port=mqtt["port"],
                     mqtt_tls=mqtt.get("ssl", False),

@@ -1,5 +1,5 @@
 name: LightHub Studio
-version: "0.2.0"
+version: "0.3.0"
 slug: lighthub_studio
 url: https://github.com/anklimov/lighthub-studio/tree/main/lighthub_studio
 description: Визуальный редактор LightHub, JSON, защищённые снимки и MQTT Discovery
@@ -17,7 +17,14 @@ panel_admin: true
 host_network: true
 services:
   - mqtt:want
+map:
+  - type: homeassistant_config
+    read_only: true
+    path: /homeassistant
 options:
+  portal_url: "http://lighub.com/cnf"
+  skip_manual_mqtt: true
+  syslog_port: 0
   interface_ip: ""
   mqtt_host: ""
   mqtt_port: 1883
@@ -26,6 +33,9 @@ options:
   mqtt_password: ""
   discovery_prefix: homeassistant
 schema:
+  portal_url: str
+  skip_manual_mqtt: bool
+  syslog_port: int(0,65535)
   interface_ip: str?
   mqtt_host: str?
   mqtt_port: port
