@@ -1,6 +1,6 @@
-# LightHub Studio · HA App 0.1.0
+# LightHub Studio · HA App 0.2.0
 
-Подключение работающего LightHub к Home Assistant через Ingress. Поиск по mDNS, ручной IPv4, импорт Flash и RAM, зашифрованные снимки и публикация реле как света. Для разработки — React, TypeScript, FastAPI и отдельный `lighthub_core`.
+Визуальный редактор логики LightHub и подключение к Home Assistant через Ingress. Начните с **Новый проект → Кнопка → свет** или создайте проект через карточку импортированного контроллера. Доступны поиск по mDNS, ручной IPv4, импорт Flash и RAM, зашифрованные снимки и публикация работающего реле как света.
 
 ## Установка через Supervisor
 
@@ -18,6 +18,7 @@
 python3.11 -m venv ../.venv
 ../.venv/bin/python -m pip install -r tests/requirements.txt
 npm --prefix frontend ci
+npm --prefix frontend test
 npm --prefix frontend run build
 ../.venv/bin/python -m pytest -q
 ../.venv/bin/python -m studio --dev --port 18099

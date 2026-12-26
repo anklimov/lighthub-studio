@@ -1,0 +1,39 @@
+.heading .tools,
+.sources,
+.project-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.project-create {
+  max-width: 570px;
+}
+.project-create article {
+  padding: 26px;
+  margin-top: 18px;
+}
+.project-create p,
+.project-list {
+  margin-top: 16px;
+}
+.project-list button {
+  justify-content: space-between;
+  overflow-wrap: anywhere;
+}
+.project-list button small {
+  font-weight: 400;
+}
+.foot .edit-project {
+  color: var(--blue);
+}
+@media (max-width: 1150px) {
+  .heading {
+    flex-direction: column;
+    align-items: flex-start;
+  }
+}
+@media (max-width: 650px) {
+  .heading .tools button {
+    flex: auto;
+  }
+}

@@ -8,6 +8,7 @@ import {
   CircleHelp,
   Cpu,
   Database,
+  GitFork,
   History,
   Home,
   KeyRound,
@@ -37,6 +38,7 @@ import {
   type Snapshot,
 } from './api'
 import './style.css'
+import { ProjectPage, type Summary } from './projects'
 
 type Modal =
   | { kind: 'manual' | 'network' }
@@ -219,7 +221,7 @@ function Dialog({
     body = (
       <>
         <dl>
-          <dt>Studio 0.1.0</dt>
+          <dt>Studio 0.2.0</dt>
           <dd>{ctx?.dev ? 'Локальный запуск' : 'HA Ingress'}</dd>
           <dt>Интерфейс</dt>
           <dd>{ctx?.interfaces.join(', ') || 'не найден'}</dd>
@@ -362,6 +364,8 @@ function Dialog({
 }
 
 function App() {
+  const [projects, setProjects] = useState<Summary[]>([])
+  const [edit, setEdit] = useState<{ device?: Device; id?: string }>()
   const [ctx, setCtx] = useState<Context>()
   const [devices, setDevices] = useState<Device[]>([])
   const [found, setFound] = useState<Candidate[]>([])
@@ -372,7 +376,12 @@ function App() {
   const [connectionError, setConnectionError] = useState('')
 
   async function refresh() {
-    const [context, devices] = await Promise.all([api<Context>('context'), api<Device[]>('devices')])
+    const [context, devices, projects] = await Promise.all([
+      api<Context>('context'),
+      api<Device[]>('devices'),
+      api<Summary[]>('projects'),
+    ])
+    setProjects(projects)
     setCtx(context)
     setDevices(devices)
     setConnectionError('')
@@ -457,6 +466,16 @@ function App() {
     await refresh().catch((e) => setConnectionError(errorText(e)))
   }
   const candidates = found.filter((c) => !devices.some((d) => d.mac === c.mac && address(c) === address(d)))
+  if (edit)
+    return (
+      <ProjectPage
+        {...edit}
+        back={() => {
+          setEdit(undefined)
+          refresh().catch((e) => setConnectionError(errorText(e)))
+        }}
+      />
+    )
   return (
     <>
       <header>
@@ -488,6 +507,10 @@ function App() {
             <p>Подключение LightHub и импорт настроек в Home Assistant</p>
           </div>
           <div className="tools">
+            <button className="secondary" onClick={() => setEdit({})}>
+              <GitFork />
+              Новый проект
+            </button>
             <button className="secondary" disabled={scanning} onClick={scan}>
               <RefreshCw className={scanning ? 'spin' : ''} />
               {scanning ? 'Поиск…' : 'Повторить поиск'}
@@ -514,6 +537,7 @@ function App() {
             </h2>
             {devices.map((d) => {
               const s = d.snapshot
+              const project = projects.find((p) => p.device === d.id)
               const pubs = ctx?.publications.filter((p) => p.device === d.id) || []
               return (
                 <article className="device" key={d.id}>
@@ -575,6 +599,13 @@ function App() {
                     </div>
                   ))}
                   <div className="foot">
+                    <button
+                      className="edit-project"
+                      onClick={() => setEdit({ device: d, id: project?.id })}
+                    >
+                      <GitFork />
+                      {project ? 'Редактировать' : 'Создать проект'}
+                    </button>
                     <button onClick={() => access(d)}>
                       <Database />
                       Новый снимок
@@ -593,6 +624,28 @@ function App() {
                 </article>
               )
             })}
+          </section>
+        )}
+        {projects.some((p) => !p.device) && (
+          <section>
+            <h2>
+              <GitFork />
+              Проекты без контроллера
+            </h2>
+            <div className="project-list">
+              {projects
+                .filter((p) => !p.device)
+                .map((p) => (
+                  <button className="secondary" key={p.id} onClick={() => setEdit({ id: p.id })}>
+                    {p.name}
+                    <small>
+                      Черновик {p.revision}
+                      {p.baseline && ` · эталон ${p.baseline}`}
+                    </small>
+                    <ArrowRight />
+                  </button>
+                ))}
+            </div>
           </section>
         )}
         <section>

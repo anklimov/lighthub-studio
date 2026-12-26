@@ -1,8 +1,8 @@
 name: LightHub Studio
-version: "0.1.0"
+version: "0.2.0"
 slug: lighthub_studio
 url: https://github.com/anklimov/lighthub-studio/tree/main/lighthub_studio
-description: Обнаружение контроллеров LightHub, защищённые снимки и MQTT Discovery
+description: Визуальный редактор LightHub, JSON, защищённые снимки и MQTT Discovery
 arch:
   - amd64
   - aarch64

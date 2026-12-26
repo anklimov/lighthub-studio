@@ -2,7 +2,7 @@ import asyncio
 import sqlite3
 from contextlib import asynccontextmanager, suppress
 from pathlib import Path
-from typing import Annotated
+from typing import Annotated, Literal
 
 from cryptography.exceptions import InvalidTag
 from fastapi import FastAPI, Request
@@ -13,6 +13,7 @@ from lighthub_core import StudioError
 from lighthub_core.broker import Broker
 from lighthub_core.controller import capture, connection
 from lighthub_core.network import Network
+from lighthub_core.projects import BOARDS, Projects
 from lighthub_core.store import Store
 from pydantic import BaseModel, ConfigDict, Field, SecretStr, StringConstraints
 
@@ -55,12 +56,34 @@ class Publish(Access):
     snapshot: str
 
 
+class NewProject(BaseModel):
+    name: Name
+    source: Literal["empty", "example", "flash", "ram", "file"]
+    device: str | None = None
+    snapshot: str | None = None
+    text: str | None = Field(default=None, max_length=262144)
+
+
+class Point(BaseModel):
+    x: float = Field(ge=-1000000, le=1000000)
+    y: float = Field(ge=-1000000, le=1000000)
+
+
+class Draft(BaseModel):
+    revision: int = Field(ge=1)
+    text: str = Field(max_length=524288)
+    layout: dict[str, Point] = Field(max_length=4096)
+    board: str | None = None
+    approve: bool = False
+
+
 def error(message, status):
     return JSONResponse({"detail": message}, status_code=status)
 
 
 def create_app(path, options, dev=False):
     store = Store(path)
+    projects = Projects(store)
     network = Network(options.get("interface_ip"))
     broker = Broker(store, options)
     operations = asyncio.Lock()
@@ -95,7 +118,7 @@ def create_app(path, options, dev=False):
         response.headers["Referrer-Policy"] = "no-referrer"
         response.headers["X-Content-Type-Options"] = "nosniff"
         response.headers["Content-Security-Policy"] = (
-            "default-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'"
+            "default-src 'self'; style-src 'self' 'unsafe-inline'; object-src 'none'; base-uri 'none'; form-action 'none'"
         )
         return response
 
@@ -125,6 +148,28 @@ def create_app(path, options, dev=False):
     @app.get("/api/v1/devices")
     async def devices():
         return store.devices()
+
+    @app.get("/api/v1/projects")
+    async def listing():
+        return projects.listing()
+
+    @app.get("/api/v1/boards")
+    async def boards():
+        return BOARDS
+
+    @app.post("/api/v1/projects")
+    async def create(data: NewProject):
+        return projects.create(**data.model_dump())
+
+    @app.get("/api/v1/projects/{pid}")
+    async def read_project(pid: str, revision: int | None = None):
+        return projects.read(pid, revision)
+
+    @app.put("/api/v1/projects/{pid}")
+    async def save_project(pid: str, data: Draft):
+        return projects.save(
+            pid, data.revision, data.text, data.model_dump()["layout"], data.board, data.approve
+        )
 
     @app.get("/api/v1/discovery")
     async def scan():

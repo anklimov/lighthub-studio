@@ -35,6 +35,16 @@ class Store:
                 summary BLOB, info BLOB, flash BLOB, ram BLOB
             );
             CREATE INDEX IF NOT EXISTS history ON snapshot(device, created DESC);
+            CREATE TABLE IF NOT EXISTS project (
+                id TEXT PRIMARY KEY, device TEXT UNIQUE REFERENCES device, name TEXT NOT NULL,
+                source TEXT NOT NULL, snapshot TEXT REFERENCES snapshot, protected BLOB NOT NULL,
+                revision INTEGER NOT NULL, baseline INTEGER
+            );
+            CREATE TABLE IF NOT EXISTS draft (
+                project TEXT REFERENCES project, revision INTEGER, created TEXT NOT NULL,
+                data BLOB NOT NULL, approved INTEGER NOT NULL,
+                PRIMARY KEY(project,revision)
+            );
             CREATE TABLE IF NOT EXISTS publication (
                 device TEXT REFERENCES device, item TEXT, channel TEXT UNIQUE,
                 broker TEXT, topic TEXT UNIQUE, payload TEXT, action TEXT,
