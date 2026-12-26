@@ -1,0 +1,166 @@
+{
+  "schema": 1,
+  "source": "https://lighthub.lazyhome.ru/dokuwiki/doku.php?id=входы_выходы",
+  "attribution": "LightHub Wiki / Admin, 2022-01-19, CC BY-SA 4.0; normalized and annotated for Studio",
+  "license": "https://creativecommons.org/licenses/by-sa/4.0/",
+  "mpu": {
+    "due": {"logic_v": 3.3},
+    "mega2560": {"logic_v": 5}
+  },
+  "profiles": {
+    "lh20": {
+      "revision": "2.0", "mpu": ["due","mega2560"], "evidence": "published",
+      "groups": ["power","pwm","analog20","analog_high","digital","opto20","rj20"],
+      "connectors": {"X36":"IDC26","X27":"IDC26","X35":"RJ45"},
+      "common": {"X27":[25,26]}, "ground": {"X36":[13,14,15,16]},
+      "reserved": [10]
+    },
+    "lh21": {
+      "revision": "2.1", "mpu": ["due","mega2560"], "evidence": "candidate",
+      "based_on": "lh22", "requires_pinout_confirmation": true,
+      "note": "Сборка 2.1+ использует CS 53. Для разъёмов отдельной таблицы 2.1 в wiki нет."
+    },
+    "lh22": {
+      "revision": "2.2", "mpu": ["due","mega2560"], "evidence": "published",
+      "groups": ["power","pwm","pwm10","analog22","analog_high","digital","opto22","rj22","reference"],
+      "connectors": {"X36":"IDC26","X27":"IDC26","X35":"RJ45"},
+      "common": {"X27":[1]}, "ground": {"X36":[1,13,14,15,16]},
+      "reserved": [53]
+    },
+    "lh30": {
+      "revision": "3.0", "mpu": ["due"], "evidence": "partial",
+      "based_on": "lh22", "requires_pinout_confirmation": true,
+      "add_groups": ["can30"],
+      "reserve_if": {"can":[67,68]},
+      "note": "Изменения CAN по wiki. Остальные контакты и совместимость с Mega требуют проверки."
+    }
+  },
+  "columns": ["name","mpu_pin","type","connector","contact","return_contacts","also_at"],
+  "types": {
+    "opto_pair":"Оптоизолированный вход, отдельный обратный провод",
+    "opto_common":"Оптоизолированный вход с общим проводом",
+    "analog":"Защищённый аналоговый вход / слаботочный выход",
+    "digital":"Защищённый дискретный вход / слаботочный выход",
+    "io":"Незащищённый цифровой вход/выход",
+    "io_pwm":"Незащищённый вход/выход с PWM",
+    "power":"Мощный дискретный выход",
+    "power_pwm":"Мощный выход с PWM; дублирующий контакт слаботочный",
+    "ref":"Опорное напряжение, не GPIO",
+    "bus":"Шина, не GPIO"
+  },
+  "groups": {
+    "power": [
+      ["POUT0",22,"power","X15",null,[],null],
+      ["POUT1",23,"power","X16",null,[],null],
+      ["POUT2",24,"power","X17",null,[],null],
+      ["POUT3",25,"power","X18",null,[],null],
+      ["POUT4",9,"power_pwm","X19",null,[],"X11"],
+      ["POUT5",8,"power_pwm","X20",null,[],"X10"],
+      ["POUT6",11,"power_pwm","X21",null,[],"X12"],
+      ["POUT7",12,"power_pwm","X22",null,[],"X13"]
+    ],
+    "pwm": [
+      ["PWM0",4,"io_pwm","X7",null,[],null],
+      ["PWM1",5,"io_pwm","X6",null,[],null],
+      ["PWM2",6,"io_pwm","X8",null,[],null],
+      ["PWM3",7,"io_pwm","X9",null,[],null]
+    ],
+    "pwm10": [["PWM10",10,"io_pwm","X414",null,[],null]],
+    "analog20": [
+      ["A0",54,"analog","X36",1,[13,14,15,16],null],
+      ["A1",55,"analog","X36",2,[13,14,15,16],null],
+      ["A2",56,"analog","X36",3,[13,14,15,16],null],
+      ["A3",57,"analog","X36",4,[13,14,15,16],null],
+      ["A4",58,"analog","X36",5,[13,14,15,16],null],
+      ["A5",59,"analog","X36",6,[13,14,15,16],null],
+      ["A6",60,"analog","X36",7,[13,14,15,16],null],
+      ["A7",61,"analog","X36",8,[13,14,15,16],null]
+    ],
+    "analog22": [
+      ["A0",54,"analog","X36",3,[13,14,15,16],null],
+      ["A1",55,"analog","X36",4,[13,14,15,16],null],
+      ["A2",56,"analog","X36",5,[13,14,15,16],null],
+      ["A3",57,"analog","X36",6,[13,14,15,16],null],
+      ["A4",58,"analog","X36",7,[13,14,15,16],null],
+      ["A5",59,"analog","X36",8,[13,14,15,16],null],
+      ["A6",60,"analog","X36",9,[13,14,15,16],null],
+      ["A7",61,"analog","X36",10,[13,14,15,16],null]
+    ],
+    "analog_high": [
+      ["A8",62,"analog","X36",19,[13,14,15,16],null],
+      ["A9",63,"analog","X36",20,[13,14,15,16],null],
+      ["A10",64,"analog","X36",21,[13,14,15,16],null],
+      ["A11",65,"analog","X36",22,[13,14,15,16],null]
+    ],
+    "digital": [
+      ["DA12",66,"digital","X36",23,[13,14,15,16],null],
+      ["DA13",67,"digital","X36",24,[13,14,15,16],null],
+      ["DA14",68,"digital","X36",25,[13,14,15,16],null],
+      ["DA15",69,"digital","X36",26,[13,14,15,16],null]
+    ],
+    "opto20": [
+      ["IN0",42,"opto_pair","X27",12,[11],null],
+      ["IN1",44,"opto_pair","X27",10,[9],null],
+      ["IN2",46,"opto_pair","X27",8,[7],null],
+      ["IN3",49,"opto_pair","X27",6,[5],null],
+      ["IN4",43,"opto_common","X27",4,[25,26],null],
+      ["IN5",45,"opto_common","X27",3,[25,26],null],
+      ["IN6",47,"opto_common","X27",2,[25,26],null],
+      ["IN7",48,"opto_common","X27",1,[25,26],null],
+      ["IN8",34,"opto_pair","X27",20,[19],null],
+      ["IN9",36,"opto_pair","X27",18,[15],null],
+      ["IN10",38,"opto_pair","X27",16,[17],null],
+      ["IN11",40,"opto_pair","X27",14,[13],null],
+      ["IN12",35,"opto_common","X27",24,[25,26],null],
+      ["IN13",37,"opto_common","X27",23,[25,26],null],
+      ["IN14",39,"opto_common","X27",22,[25,26],null],
+      ["IN15",41,"opto_common","X27",21,[25,26],null]
+    ],
+    "opto22": [
+      ["IN0",42,"opto_pair","X27",14,[13],null],
+      ["IN1",44,"opto_pair","X27",12,[11],null],
+      ["IN2",46,"opto_pair","X27",10,[9],null],
+      ["IN3",48,"opto_pair","X27",8,[7],null],
+      ["IN4",43,"opto_common","X27",6,[1],null],
+      ["IN5",45,"opto_common","X27",5,[1],null],
+      ["IN6",47,"opto_common","X27",4,[1],null],
+      ["IN7",49,"opto_common","X27",3,[1],null],
+      ["IN8",34,"opto_pair","X27",22,[21],null],
+      ["IN9",36,"opto_pair","X27",20,[17],null],
+      ["IN10",38,"opto_pair","X27",18,[19],null],
+      ["IN11",40,"opto_pair","X27",16,[15],null],
+      ["IN12",35,"opto_common","X27",26,[1],null],
+      ["IN13",37,"opto_common","X27",25,[1],null],
+      ["IN14",39,"opto_common","X27",24,[1],null],
+      ["IN15",41,"opto_common","X27",23,[1],null]
+    ],
+    "rj20": [
+      ["UNPROT0",33,"io","X35",1,[],null],
+      ["UNPROT1",31,"io","X35",2,[],null],
+      ["UNPROT2",32,"io","X35",3,[],null],
+      ["UNPROT3",30,"io","X35",4,[],null],
+      ["UNPROT4",29,"io","X35",5,[],null],
+      ["UNPROT5",28,"io","X35",6,[],null],
+      ["UNPROT6",27,"io","X35",7,[],null],
+      ["UNPROT7",26,"io","X35",8,[],null]
+    ],
+    "rj22": [
+      ["UNPROT0",33,"io","X35",1,[],null],
+      ["UNPROT1",32,"io","X35",2,[],null],
+      ["UNPROT2",31,"io","X35",3,[],null],
+      ["UNPROT3",30,"io","X35",4,[],null],
+      ["UNPROT4",29,"io","X35",5,[],null],
+      ["UNPROT5",28,"io","X35",6,[],null],
+      ["UNPROT6",27,"io","X35",7,[],null],
+      ["UNPROT7",26,"io","X35",8,[],null]
+    ],
+    "reference": [
+      ["REF_X27",null,"ref","X27",2,[1],null],
+      ["REF_X36",null,"ref","X36",2,[1],null]
+    ],
+    "can30": [
+      ["CAN_H",null,"bus","X36",17,[13,14,15,16],null],
+      ["CAN_L",null,"bus","X36",18,[13,14,15,16],null]
+    ]
+  }
+}

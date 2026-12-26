@@ -1,0 +1,35 @@
+name: LightHub Studio
+version: "0.1.0"
+slug: lighthub_studio
+url: https://github.com/anklimov/lighthub-studio/tree/main/lighthub_studio
+description: Обнаружение контроллеров LightHub, защищённые снимки и MQTT Discovery
+arch:
+  - amd64
+  - aarch64
+startup: application
+boot: auto
+init: false
+ingress: true
+ingress_port: 0
+panel_title: LightHub Studio
+panel_icon: mdi:lightbulb-group-outline
+panel_admin: true
+host_network: true
+services:
+  - mqtt:want
+options:
+  interface_ip: ""
+  mqtt_host: ""
+  mqtt_port: 1883
+  mqtt_tls: false
+  mqtt_username: ""
+  mqtt_password: ""
+  discovery_prefix: homeassistant
+schema:
+  interface_ip: str?
+  mqtt_host: str?
+  mqtt_port: port
+  mqtt_tls: bool
+  mqtt_username: str?
+  mqtt_password: password?
+  discovery_prefix: str

@@ -1,0 +1,51 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 168 115" fill="none">
+  <defs>
+    <linearGradient id="pcb" x2="1" y2="1"><stop stop-color="#44668c"/><stop offset=".58" stop-color="#253f65"/><stop offset="1" stop-color="#12284c"/></linearGradient>
+    <linearGradient id="steel" x2=".3" y2="1"><stop stop-color="#f8fcff"/><stop offset="1" stop-color="#afbed2"/></linearGradient>
+    <linearGradient id="port" x2="1" y2="1"><stop stop-color="#58cef9"/><stop offset="1" stop-color="#2687de"/></linearGradient>
+    <g id="terminal">
+      <path d="M0 0h12v19H0" fill="#1464bb" stroke="#154d93" stroke-width=".6"/>
+      <path d="M0 0h12v13H0Z" fill="url(#port)" stroke="#0666c6" stroke-width=".6"/>
+      <circle cx="6" cy="6" r="3.6" fill="#18477a"/>
+      <circle cx="6" cy="6" r="2.8" fill="url(#steel)"/>
+      <path d="m4 8 4-4" stroke="#52758b" stroke-width="1.2"/>
+      <path d="M3 15h6v3H3z" fill="#102d54"/>
+    </g>
+    <g id="strip">
+      <use href="#terminal"/><use href="#terminal" x="12"/><use href="#terminal" x="24"/><use href="#terminal" x="36"/>
+      <use href="#terminal" x="48"/><use href="#terminal" x="60"/><use href="#terminal" x="72"/><use href="#terminal" x="84"/>
+    </g>
+    <g id="mount"><circle r="4" fill="#edd29e"/><circle r="2.5" fill="#14223e"/></g>
+    <pattern id="pins" width="3" height="3" patternUnits="userSpaceOnUse"><path d="M1 0v3" stroke="#c3cddc" stroke-width="1.4"/></pattern>
+    <g id="chip">
+      <path d="M-12-17h24v34h-24z" fill="url(#pins)"/>
+      <path d="M-12-17h24v34h-24z" fill="url(#pins)" transform="rotate(90)"/>
+      <rect x="-14" y="-13" width="28" height="28" rx="2" fill="#080f21"/>
+      <rect x="-14" y="-15" width="28" height="28" rx="2" fill="#212b3c" stroke="#52617b"/>
+      <circle cx="-10" cy="-11" r="1" fill="#8ea3bc"/>
+      <path d="M-6-3H6M-6 0H4M-6 3H1" stroke="#495a74"/>
+    </g>
+    <g id="capacitor"><rect width="13" height="7" fill="#122035"/><rect y="-2" width="13" height="7" fill="#677a99"/><path d="M1-2v7m11-7v7" stroke="#e0e9f4" stroke-width="2"/></g>
+  </defs>
+  <g transform="translate(9 26) skewY(-9) skewX(12)">
+    <rect x="-1" y="6" width="132" height="79" rx="6" fill="#0c2442"/>
+    <rect width="132" height="80" rx="6" fill="url(#pcb)" stroke="#7595bc" stroke-width="1.2"/>
+    <g stroke="#86afd3" stroke-width=".75" opacity=".65">
+      <path d="M25 14v14l11 11h20M30 14v12l10 10h15m-18-22v9l9 9h15M49 10v12l8 8m5-18v19m5-19v19m5-19v19m6-19v19m7-19v11l-5 5m13-17v13l-9 9m15-21v15l-9 9m15-24v17L95 39H81M80 44h16l14-14h13M80 48h18l13-13h12M74 53l12 12h26M70 52l12 13M65 53v12m-5-12L48 65M55 50H37L22 65"/>
+    </g>
+    <use href="#mount" x="8" y="8"/><use href="#mount" x="124" y="8"/>
+    <use href="#mount" x="8" y="72"/><use href="#mount" x="124" y="72"/>
+    <use href="#strip" x="18" y="-5"/>
+    <use href="#chip" x="68" y="39" transform="rotate(45 68 39)"/>
+    <use href="#capacitor" x="32" y="20"/><use href="#capacitor" x="92" y="20"/>
+    <use href="#capacitor" x="106" y="51"/><use href="#capacitor" x="106" y="41"/>
+    <path d="M-4 25h30v30H-4z" fill="#5c7391"/>
+    <path d="M-5 17h30v30H-5z" fill="url(#steel)" stroke="#889cb8"/>
+    <path d="M-5 47h30v9H-5z" fill="#899bb4"/><path d="M-2 48h23v7H-2z" fill="#1e334b"/>
+    <path d="M0 49h17" stroke="#fbd69e" stroke-width="2" stroke-dasharray="1.3 1"/>
+    <path d="M0 23h18m-18 17h18" stroke="#9eacc2" stroke-width="2"/>
+    <rect x="34" y="37" width="8" height="5" rx="1" fill="#76ffd2"/><rect x="34" y="46" width="8" height="5" rx="1" fill="#ffcf77"/>
+    <path d="M119 18v15" stroke="#f6d799" stroke-width="4" stroke-dasharray="2 2"/>
+    <use href="#strip" x="18" y="61"/>
+  </g>
+</svg>

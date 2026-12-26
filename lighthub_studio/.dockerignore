@@ -1,0 +1,12 @@
+**/node_modules
+**/dist
+**/__pycache__
+**/.venv
+**/.studio
+.studio
+.pytest_cache
+.ruff_cache
+**/*.sqlite
+**/*.key
+tests
+*.tar.gz

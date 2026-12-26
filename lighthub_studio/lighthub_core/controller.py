@@ -1,0 +1,204 @@
+import asyncio
+import json
+import re
+from contextlib import asynccontextmanager
+from dataclasses import dataclass
+from urllib.parse import parse_qs, urlsplit
+
+import httpx
+
+from . import StudioError
+from .network import valid_mac
+
+
+def unique(pairs):
+    result = dict(pairs)
+    if len(result) != len(pairs):
+        raise StudioError("В JSON повторяются ключи. Импорт остановлен.")
+    return result
+
+
+def decode(raw):
+    try:
+        value = json.loads(raw, object_pairs_hook=unique)
+        if isinstance(value, dict):
+            json.dumps(value, ensure_ascii=False, allow_nan=False).encode()
+            return value
+    except (ValueError, RecursionError):
+        pass
+    raise StudioError("Контроллер вернул повреждённый или неподдерживаемый JSON.")
+
+
+def relays(config, info):
+    """Only direct CH_RELAY items, with an unambiguous addressed MQTT route."""
+    brokers = config.get("mqtt")
+    topics = config.get("topics", {})
+    if not isinstance(brokers, list) or not brokers or not isinstance(topics, dict):
+        return []
+    primary = brokers[0] if isinstance(brokers[0], list) else brokers
+    if len(primary) < 2:
+        return []
+    device = primary[0]
+    root = topics.get("root", "myhome")
+    out = topics.get("out", "s_out")
+    broadcast = topics.get("bcst", "in")
+
+    def segment(value):
+        return isinstance(value, str) and re.fullmatch(r"[a-zA-Z0-9_-][a-zA-Z0-9_.-]*", value)
+
+    if not all(map(segment, (device, root, out, broadcast))) or len({device, out, broadcast}) != 3:
+        return []
+    prefix = f"{root}/{device}"
+    if len(prefix + "/$state") >= 32:
+        return []
+    result = []
+    build = info.get("build", {})
+    if not isinstance(build, dict) or not isinstance(build.get("protected", []), list):
+        return []
+    protected = build.get("protected", [])
+    for key, item in config["items"].items():
+        if not (
+            segment(key)
+            and isinstance(item, list)
+            and len(item) >= 2
+            and type(item[0]) is int
+            and item[0] == 6
+            and type(item[1]) is int
+        ):
+            continue
+        pin = abs(item[1])
+        if not pin or pin in protected or (info["mpu"] == "due" and pin >= 79) or pin > 255:
+            continue
+        command = f"{prefix}/{key}"
+        state = f"{root}/{out}/{key}"
+        if max(len(command), len(state + "/cmd")) >= 64:
+            continue
+        result.append(
+            {
+                "key": key,
+                "pin": item[1],
+                "command": command,
+                "state": state,
+                "availability": prefix + "/$state",
+                "identity": prefix + "/$info",
+            }
+        )
+    return result
+
+
+@dataclass
+class Snapshot:
+    info: dict
+    flash: bytes | None
+    ram: bytes | None
+
+    def summary(self):
+        flash = decode(self.flash) if self.flash is not None else {}
+        ram = decode(self.ram) if self.ram is not None else {}
+        for config in (flash, ram):
+            if not isinstance(config.get("items", {}), dict) or not isinstance(
+                config.get("in", {}), (dict, list)
+            ):
+                raise StudioError("Неизвестный формат items или in.")
+        info = self.info
+        active = ram.get("items", {})
+        saved = flash.get("items", {})
+        channels = relays(ram, info) if "items" in ram else []
+        return {
+            **{
+                k: info.get(k)
+                for k in ("mac", "mpu", "fw", "etag", "saved_etag", "stored", "active")
+            },
+            "flash_size": len(self.flash or b""),
+            "ram_size": len(self.ram or b""),
+            "items": len(active),
+            "inputs": len(ram.get("in", {})),
+            "relays": channels,
+            "different": sum(
+                active.get(k) != saved.get(k) or (k in saved) != (k in active)
+                for k in active.keys() | saved.keys()
+            )
+            if self.flash and self.ram
+            else None,
+        }
+
+
+@asynccontextmanager
+async def connection(network, ip, port, mac):
+    transport = httpx.AsyncHTTPTransport(local_address=network.route(ip), trust_env=False)
+    try:
+        async with (
+            asyncio.timeout(30),
+            httpx.AsyncClient(
+                base_url=f"http://{ip}:{port}",
+                transport=transport,
+                timeout=8,
+                headers={"Accept-Encoding": "identity", "Connection": "close"},
+                trust_env=False,
+            ) as client,
+        ):
+            # Never follow the public PWA redirect or send credentials to it.
+            async with client.stream("GET", "/") as response:
+                try:
+                    query = parse_qs(urlsplit(response.headers.get("location", "")).query)
+                except ValueError:
+                    query = {}
+                actual = query.get("mac", [""])[0].upper()
+                if response.status_code != 301 or not valid_mac(actual):
+                    raise StudioError("Не найден ответ LightHub. Проверьте адрес и порт.")
+                if mac and actual != mac:
+                    raise StudioError("По этому адресу другой MAC. Сверьте устройство.", 409)
+                name = query.get("name", ["LightHub"])[0][:63]
+            yield client, {"mac": actual, "ip": ip, "port": port, "name": name}
+    except (TimeoutError, httpx.HTTPError, OSError):
+        raise StudioError(
+            "Нет ответа от платы. Проверьте питание, адрес и интерфейс.", 502
+        ) from None
+
+
+async def capture(network, ip, port, mac, auth):
+    async with connection(network, ip, port, mac) as (client, _):
+
+        async def read(path, limit=262144):
+            async with client.stream("GET", path, auth=auth) as response:
+                if response.status_code == 401:
+                    raise StudioError("Плата отклонила логин или пароль.", 403)
+                if response.status_code != 200:
+                    raise StudioError(
+                        f"Контроллер: {path} → HTTP {response.status_code}. Нужна прошивка API v1.",
+                        502,
+                    )
+                data = bytearray()
+                async for chunk in response.aiter_raw():
+                    if len(data) + len(chunk) > limit:
+                        raise StudioError("Превышен размер ответа контроллера.")
+                    data.extend(chunk)
+                return bytes(data)
+
+        async def info():
+            v = decode(await read("/api/v1/info", 16384))
+            if (
+                v.get("api") != 1
+                or v.get("mac") != mac
+                or not isinstance(v.get("mpu"), str)
+                or not isinstance(v.get("fw"), str)
+                or any(
+                    v.get(k) is not None and not isinstance(v[k], str)
+                    for k in ("etag", "saved_etag")
+                )
+                or v.get("active") not in (0, 1)
+                or v.get("stored") not in ("absent", "present", "invalid", "unknown")
+            ):
+                raise StudioError("Не удалось подтвердить MAC и версию API.", 409)
+            if v.get("busy") != 0:
+                raise StudioError("Контроллер занят. Повторите чтение позже.", 409)
+            return v
+
+        before = await info()
+        flash = await read("/config.json") if before["stored"] == "present" else None
+        ram = await read("/ram/") if before["active"] else None
+        if not (flash or ram):
+            raise StudioError("Доступ подтверждён, но нет доступной конфигурации для импорта.")
+        if before != await info():
+            raise StudioError("Во время чтения изменилась конфигурация. Повторите импорт.", 409)
+        return Snapshot(before, flash, ram)

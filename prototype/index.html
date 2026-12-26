@@ -1,0 +1,328 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'">
+<title>LightHub Studio · Макет для Home Assistant</title>
+<style>
+*{box-sizing:border-box}
+:root{--ink:#172e42;--muted:#526a7c;--line:#dce5eb;--blue:#006eac;--soft:#eaf5fe;--green:#107353}
+body{margin:0;color:var(--ink);background:#f4f7fa;font:15px/1.5 system-ui,-apple-system,sans-serif}
+h1,h2,h3,p{margin:0} h1{font-size:clamp(26px,4vw,34px);letter-spacing:-.04em} h2{font-size:19px;letter-spacing:-.025em}
+h3{font-size:21px;letter-spacing:-.03em;overflow-wrap:anywhere} p,small,.muted{color:var(--muted)}
+small{font-size:13px} svg{flex:none;vertical-align:middle}
+button,input,select{font:inherit;color:inherit}
+button{cursor:pointer;display:inline-flex;align-items:center;justify-content:center;gap:7px;border:0;border-radius:10px;padding:10px 15px;font-size:14px;font-weight:600;background:var(--blue);color:white;min-height:42px}
+button:hover{filter:brightness(.93)}button:active{transform:translateY(1px)}
+:focus-visible{outline:3px solid #269fe5;outline-offset:3px}
+.quiet{color:var(--blue);background:var(--soft)}.link{background:none;color:var(--blue);padding-inline:7px}
+.link:hover{background:#edf4f9}.reset{font-weight:500;color:var(--muted)}
+.wrap{width:min(1120px,92%);margin-inline:auto}
+.row{display:flex;align-items:center;gap:12px}.between{justify-content:space-between}.grow{flex:1;min-width:0}
+header{background:white;border-bottom:1px solid var(--line)}
+header .wrap{min-height:70px;gap:8px}.brand{font-size:19px;letter-spacing:-.035em;font-weight:750}
+.brand span{font-weight:450;color:var(--muted)}.logo{background:var(--blue);color:white;border-radius:12px;padding:7px;display:grid;place-items:center}
+.badge{font-size:12px;background:#eef2f6;padding:4px 9px;border-radius:7px;color:var(--muted);font-weight:600}
+main{padding:36px 0}.intro{margin-bottom:26px}.eyebrow{font-size:12px;color:var(--blue);text-transform:uppercase;letter-spacing:.11em;font-weight:700}
+.status{display:inline-flex;align-items:center;gap:7px;font-size:13px;font-weight:600;border-radius:20px;padding:5px 11px;background:#e5f6ef;color:var(--green)}
+.status:before{content:"";width:7px;height:7px;background:currentColor;border-radius:50%}
+.empty{background:#fff1cd;color:#8c5300}.auth{background:#ffedeb;color:#ad3935}
+.box,dialog{background:white;border:1px solid var(--line);border-radius:18px;box-shadow:0 2px 4px #163c5805}
+.found{padding:17px 22px;margin-bottom:32px;background:linear-gradient(110deg,#e6f4ff,#f1f8fe);border-color:#cfe5f6}
+.found h2{color:#145279;font-size:17px}.found .count{color:var(--blue)}
+.candidate{padding:14px 0;border-top:1px solid #d5e7f5;flex-wrap:wrap}
+.candidate:first-of-type{margin-top:13px}.candidate:last-child{padding-bottom:0}
+.candidate strong{font-size:16px}.candidate small{display:block}.candidate button{background:white;border:1px solid #cde2f1}
+.square{width:42px;height:42px;border-radius:12px;background:white;display:grid;place-items:center;color:var(--blue)}
+.section{margin-bottom:15px}.count{margin-left:7px;color:var(--muted);font-size:15px;font-weight:500}
+.cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(315px,100%),1fr));gap:18px}
+article{display:flex;flex-direction:column;min-width:0;padding:20px}
+.board{width:85px;height:58px}.model{margin-top:4px;font-size:12px;letter-spacing:.03em}
+article h3{margin:14px 0 1px}article p{font-size:14px;margin:12px 0 18px;flex:1}
+.data{font-size:13px;color:var(--muted);font-variant-numeric:tabular-nums}
+.backup{font-size:13px;color:var(--muted);gap:7px}
+article>.action{align-self:stretch;margin-top:16px}
+.foot{border-top:1px solid var(--line);margin:16px -20px -10px;padding:7px 15px 0;gap:0;flex-wrap:wrap}
+.foot button{font-size:13px;font-weight:550;color:var(--muted)}
+footer{margin-top:25px;text-align:center;color:var(--muted);font-size:13px}
+dialog{width:min(480px,94%);max-height:92dvh;color:inherit;padding:24px;box-shadow:0 20px 70px #0c233836}
+dialog::backdrop{background:#0e223b6e;backdrop-filter:blur(3px)}
+dialog h2{font-size:23px;margin-top:4px;line-height:1.25;overflow-wrap:anywhere}
+dialog p{margin:13px 0}dialog .x{min-height:34px;padding:7px;color:var(--muted)}
+.actions{display:flex;justify-content:flex-end;align-items:center;flex-wrap:wrap;gap:8px;margin-top:14px;padding-block:10px;position:sticky;bottom:-12px;background:white;box-shadow:0 12px white}
+.terminals{display:grid;grid-template-columns:1fr 1.4fr;gap:12px}.terminals label{margin:0}
+label{display:block;font-size:14px;font-weight:600;margin:15px 0}
+input,select{display:block;font-weight:400;padding:10px;width:100%;margin-top:5px;border:1px solid #bccfdc;background:white;border-radius:9px}
+input[type=checkbox]{width:18px;height:18px;margin:0;accent-color:var(--blue)}
+.note,.warn{font-size:14px;background:var(--soft);border-radius:12px;padding:13px 15px;margin-top:14px;color:#205577}
+.warn{background:#fff5da;color:#794500}
+.kv{border-bottom:1px solid var(--line);padding:11px 0;font-size:14px;flex-wrap:wrap;gap:4px}
+.kv strong{font-weight:600;overflow-wrap:anywhere}.kv:last-child{border:0}
+.scheme{padding:19px 8px;display:flex;align-items:center;justify-content:space-around;text-align:center;gap:5px;margin:16px 0;background-color:#f1f7fc;background-image:radial-gradient(#cfdfea .95px,transparent 1px);background-size:12px 12px;border-radius:12px}
+.node{display:flex;flex-direction:column;align-items:center;gap:6px;border-radius:12px;background:white;padding:13px 8px;width:36%;font-size:13px;font-weight:600;border:1px solid #d5e6f3;overflow-wrap:anywhere}
+.node svg,.arrow{color:var(--blue)}.arrow{font-size:12px}.arrow svg{display:block;margin:auto}.lit{background:#fff5d5}.lit svg{color:#935100}
+.check{display:flex;gap:11px;align-items:center;font-size:14px;margin:12px 0}.check svg{color:var(--green)}
+.log{background:#122c41;color:#d4edff;font:13px/1.9 ui-monospace,monospace;white-space:pre-wrap;overflow-wrap:anywhere;padding:16px;border-radius:12px}
+@media(min-width:850px){
+  .found{display:grid;grid-template-columns:1fr 1fr;column-gap:30px}
+  .found h2{grid-column:span 2}.found .candidate{margin:12px 0 0;padding:12px 0 0}
+}
+@media(max-height:700px){
+  main{padding-block:18px}.intro,.found{margin-bottom:16px}header .wrap{min-height:56px}
+  dialog{padding-block:14px}.actions{margin-top:8px}.scheme{padding-block:10px;margin-block:10px}
+}
+@media(max-width:620px){
+  .brand{gap:7px;font-size:17px}.logo{padding:5px}.reset{font-size:0;gap:0}.wrap{width:92%}
+  .intro{align-items:flex-start;flex-direction:column;gap:8px}main{padding-top:23px}
+  .found{padding:15px}.square{display:none}.candidate{gap:8px}.candidate button{padding-inline:11px;font-size:13px}
+  .candidate .grow{min-width:145px}.candidate small{font-size:12px}.section{align-items:flex-start;flex-direction:column;gap:2px}
+  dialog{padding:18px}.node{padding:11px 4px}.scheme{padding-inline:4px}
+}
+</style>
+</head>
+<body>
+<header><div class="wrap row between">
+  <div class="brand row"><div class="logo"><svg width="25" height="25" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><path d="M3 19V9l9-7 9 7v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"/><path d="M12 21v-9m-5 0 5 5 5-5"/><circle cx="12" cy="10" r="1.6"/><circle cx="7" cy="12" r="1"/><circle cx="17" cy="12" r="1"/></svg></div>
+    <div>LightHub <span>Studio</span></div><b class="badge">Демо</b>
+  </div>
+  <button class="link reset" aria-label="Начать демо заново" id="reset">Начать заново</button>
+</div></header>
+<main class="wrap">
+  <div class="intro row between">
+    <div><div class="eyebrow">Home Assistant</div><h1>Контроллеры</h1></div>
+    <div class="status">MQTT подключён</div>
+  </div>
+  <div id="found"></div>
+  <div class="section row between"><h2>Мои устройства <span class="count" id="total"></span></h2><small id="summary"></small></div>
+  <section class="cards" id="cards" aria-label="Мои устройства"></section>
+  <footer>Интерактивный макет · Сеть и устройства смоделированы. Изменения хранятся до перезагрузки страницы.</footer>
+</main>
+<dialog aria-labelledby="heading" id="dialog"></dialog>
+<script>
+const $ = id => document.getElementById(id);
+const dialog = $('dialog');
+const paths = {
+  reset:'M3 11a9 9 0 1 1 2 7M3 4v7h7',
+  hub:'M4 4h16v16H4zM8 8h8v8H8zM9 2v2m6-2v2m-6 16v2m6-2v2M2 9h2m-2 6h2m16-6h2m-2 6h2',
+  copy:'M5 6a9 9 0 1 1-2 7M5 2v5H1M12 7v5l3 2',
+  log:'M3 5h18v14H3zM7 9l3 3-3 3m6 0h4',
+  close:'M6 6l12 12M6 18 18 6',
+  arrow:'M2 12h20m-6-6 6 6-6 6',
+  check:'M4 12l5 5L20 6',
+  lamp:'M9 18h6m-5 3h4M9 15c0-3-3-3-3-7a6 6 0 1 1 12 0c0 4-3 4-3 7Z',
+  key:'M4 3h16v18H4zM8 7h8v10H8zm3 7h2',
+  radio:'M9 9a4 4 0 0 0 0 6m6-6a4 4 0 0 1 0 6M6 5a9 9 0 0 0 0 14M18 5a9 9 0 0 1 0 14M12 12h.01'
+};
+function icon(name, size=17) {
+  return `<svg aria-hidden="true" width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="${paths[name]}"/></svg>`;
+}
+function board(state) {
+  const rail = Array.from({length:10},(_,i)=>`<circle cx="${8+8*i}" cy="6" r="2.1" fill="#32645c"/><path d="M${7+8*i} 7l2-2" stroke="#beebda"/>`).join('');
+  return `<svg class="board" aria-hidden="true" viewBox="0 0 88 60">
+    <rect x="1" y="6" width="86" height="49" rx="4" fill="#d0dce5"/>
+    <rect x="4" y="1" width="80" height="58" rx="2" fill="#74bfaa"/>
+    ${rail}<g transform="translate(0 48)">${rail}</g>
+    <rect x="2" y="11" width="84" height="38" rx="3" fill="#f3f6f9" stroke="#b5c8d6"/>
+    <rect x="6" y="16" width="76" height="28" rx="2" fill="#213f55"/>
+    <text x="12" y="28" fill="white" font-size="8" font-weight="650">LightHub</text>
+    <path d="M12 34h36" stroke="#7cc4ed" stroke-width="2"/>
+    <rect x="60" y="21" width="17" height="17" fill="#96aebb"/>
+    <path fill="#102c40" d="M62 24h13v9h-4v3h-5v-3h-4z"/>
+    <circle cx="54" cy="24" r="2.3" fill="${state==='ready'?'#61eabb':'#ffce67'}"/>
+  </svg>`;
+}
+const escapeText = text => String(text).replace(/[&<>"']/g,c=>`&#${c.charCodeAt(0)};`);
+const action = (id,name,label,style='',symbol='') =>
+  `<button class="${style}" data-device="${id}" data-act="${name}">${symbol?icon(symbol):''}${label}</button>`;
+const kv = (key,value) => `<div class="kv row between"><span class="muted">${key}</span><strong>${escapeText(value)}</strong></div>`;
+const mac = d => `02:AC:12:8B:3D:${d.id}`;
+const ip = d => `192.168.1.${d.id}`;
+const entity = d => `light.lh${d.id}_door`;
+const states = {
+  empty:['Без конфигурации','Восстановить','Плата снова в сети. Можно вернуть последнюю рабочую версию.'],
+  ready:['Готов','Открыть схему','Свет подключён к Home Assistant. Локальная кнопка работает.'],
+  auth:['Нужен доступ','Проверить доступ','Пароль не подошёл. Состояние конфигурации неизвестно.']
+};
+function device(id,name,state,lamp,history=[]) {
+  return {id,name,state,lamp,history,on:false,out:'OUT 1',input:'IN 1',events:[]};
+}
+const version = (date,out='OUT 1',input='IN 1') => ({date,out,input});
+let devices = [
+  device(42,'Гостиная','empty','Торшер',[version('Вчера, 18:42'),version('19 дек, 12:08','OUT 2')]),
+  device(43,'Кухня','ready','Свет над столом',[version('Сегодня, 09:14')]),
+  device(44,'Спальня','auth','Бра',[version('21 дек, 10:30')]),
+  device(45,'Прихожая','new','Свет у двери'),
+  device(46,'Кабинет','existing','Рабочий свет')
+];
+$('reset').insertAdjacentHTML('afterbegin',icon('reset'));
+$('reset').onclick = () => location.reload();
+function render() {
+  const known=devices.filter(d=>states[d.state]);
+  const found=devices.filter(d=>!states[d.state]);
+  $('found').innerHTML=found.length?`<section class="box found"><h2 class="row">${icon('radio',22)} Найдены в сети · ${found.length}</h2>
+    ${found.map(d=>`<div class="row candidate"><div class="square">${icon('hub',23)}</div>
+      <div class="grow"><strong>LightHub 3D${d.id}</strong><small>${ip(d)} · Ethernet</small></div>
+      ${action(d.id,'claim','Подключить','quiet')}</div>`).join('')}</section>`:'';
+  $('total').textContent=known.length;
+  $('summary').textContent=`Готовы: ${known.filter(d=>d.state==='ready').length} · Требуют внимания: ${known.filter(d=>d.state!=='ready').length}`;
+  $('cards').innerHTML=known.map(d=>{
+    const [label,cta,hint]=states[d.state];
+    let description=hint;
+    if(d.state==='ready'&&!d.input) description='Свет подключён к Home Assistant. Управление без локальной кнопки.';
+    if(d.publish===false) description='Схема проверена. Публикация канала в Home Assistant отключена.';
+    return `<article class="box">
+      <div class="row between"><div><span class="status ${d.state}">${label}</span><div class="model muted">LightHub 2.1 · Ethernet</div></div>${board(d.state)}</div>
+      <h3>${escapeText(d.name)}</h3><div class="data">${ip(d)} · MAC …3D:${d.id}</div>
+      <p>${description}</p>
+      <div class="backup row">${icon('copy')}Копия: ${d.history[0].date}</div>
+      ${action(d.id,d.state,cta,d.state==='empty'?'action':'action quiet')}
+      <div class="foot row between">${action(d.id,'history','История','link','copy')}${action(d.id,'logs','Журнал','link','log')}</div>
+    </article>`;
+  }).join('');
+}
+function show(step,title,body,buttons) {
+  dialog.oninput=null;
+  dialog.innerHTML=`<div class="row between"><span class="eyebrow">${step}</span>
+    <button class="link x" data-act="close" aria-label="Закрыть">${icon('close',20)}</button></div>
+    <h2 tabindex="-1" id="heading">${escapeText(title)}</h2>${body}
+    <div class="actions">${buttons}</div>`;
+  if(!dialog.open) dialog.showModal();
+  $('heading').focus();
+  dialog.scrollTop=0;
+}
+function scheme(d) {
+  return `<div class="scheme">
+    <div class="node">${icon('key',25)}${d.input||'Только HA'}</div>
+    <div class="arrow">${d.input?'Нажатие':'Команда'}${icon('arrow',26)}</div>
+    <div class="node ${d.on?'lit':''}">${icon('lamp',25)}${escapeText(d.lamp)}<small>${d.out}</small></div>
+  </div>`;
+}
+const check = text => `<div class="check">${icon('check',19)}${escapeText(text)}</div>`;
+function finish(d,kind) {
+  const imported=kind==='import';
+  const restored=kind==='restore';
+  const title=imported?'Проект импортирован':restored?'Конфигурация восстановлена':'Свет настроен';
+  d.state='ready';
+  d.history.unshift(version('Только что',d.out,d.input));
+  d.events.push(title);
+  if(d.publish!==false) d.events.push('Discovery · описание отправлено');
+  render();
+  const publication=d.publish===false?'<div class="note">Публикация в Home Assistant отключена.</div>':
+    `${check('Описание отправлено в MQTT')}
+     <div class="note">Проверьте свет в Home Assistant:<br>Устройства и службы → MQTT → ${escapeText(d.name)}.</div>`;
+  show('Готово',title,`<p>${escapeText(d.name)} · ${ip(d)}</p>
+    ${check(imported?'Снимок сохранён без записи на плату':'Версия записана и применена')}
+    ${check('Проверены Flash и активная схема')}${publication}`,
+    action(d.id,'close','Готово','link')+action(d.id,'ready','Открыть схему'));
+}
+function handle(d,act) {
+  const btn=(name,label,style)=>action(d.id,name,label,style);
+  const cancel=btn('close','Отмена','link');
+  const outline=()=>kv('Контроллер',d.name)+kv('Адрес',ip(d))+kv('MAC',mac(d));
+  const screen=show;
+  if(act==='claim') {
+    screen('Подключение · 1 из 3','LightHub 3D'+d.id,
+      `<p>Сверьте адрес с маркировкой контроллера.</p>
+      ${kv('Модель','LightHub 2.1')}${kv('Адрес',ip(d))}${kv('MAC',mac(d))}
+      <label>Имя контроллера<input id="name" maxlength="32" value="${escapeText(d.name)}"></label>
+      <label class="row"><input type="checkbox" id="save" checked>Запомнить доступ после проверки</label>
+      <div class="note">В демо используются тестовые данные доступа. На этом шаге только читаем настройки.</div>`,
+      cancel+btn('inspect','Проверить доступ'));
+  } else if(act==='inspect') {
+    d.name=$('name').value.trim()||d.name;
+    d.remember=$('save').checked;
+    if(d.state==='existing') return handle(d,'reviewImport');
+    handle(d,'edit');
+  } else if(act==='reviewImport') {
+    screen('Подключение · 2 из 3','Нашли рабочую конфигурацию',
+      `<p>На плате уже настроены кнопка и реле. Сохраним их в Studio без изменения контроллера.</p>
+      ${scheme(d)}${kv('Источник','Портал')}${kv('Flash и RAM','Совпадают')}${kv('MQTT','Подключён')}
+      <div class="note">Если этот свет уже добавлен через YAML или ESPHome, не публикуйте его повторно.</div>`,
+      cancel+btn('review','Продолжить'));
+  } else if(act==='edit') {
+    const opts=(list,value)=>list.map(t=>`<option ${t===value?'selected':''}>${t}</option>`).join('');
+    screen('Подключение · 2 из 3','Настроим первый свет',
+      `<p>Конфигурация отсутствует. Выберите клеммы, к которым подключены свет и кнопка.</p>
+      <label>Название света<input id="lamp" maxlength="32" value="${escapeText(d.lamp)}"></label>
+      <div class="terminals"><label>Реле<select id="out">${opts(['OUT 1','OUT 2','OUT 3'],d.out)}</select></label>
+      <label>Кнопка<select id="input">${opts(['IN 1','IN 2','Без кнопки'],d.input||'Без кнопки')}</select></label></div>
+      <div id="preview">${scheme(d)}</div><small>Профиль LightHub 2.1 · клеммы в макете условные</small>`,
+      cancel+btn('review','Проверить схему'));
+    dialog.oninput=()=>{
+      if(!$('lamp')) return;
+      d.lamp=$('lamp').value.trim()||'Свет';
+      d.out=$('out').value;
+      d.input=$('input').value==='Без кнопки'?'':$('input').value;
+      $('preview').innerHTML=scheme(d);
+    };
+  } else if(act==='review') {
+    const imp=d.state==='existing';
+    screen('Подключение · 3 из 3',imp?'Подключить к Home Assistant?':'Применить конфигурацию?',
+      `${scheme(d)}${kv('Контроллер',d.name)}${kv('MQTT','Mosquitto · доступ проверен')}
+      ${kv('Сохранить доступ',d.remember?'Да':'Нет')}
+      <label class="row"><input type="checkbox" id="publish" checked>Показать свет в Home Assistant</label>
+      ${imp?'<div class="note">Только импорт. Настройки на плате и загрузка с портала сохранятся.</div>':
+      '<div class="warn">Запишем проект во Flash и применим его. Загрузка с портала отключится. На время применения выходы могут изменить состояние.</div>'}`,
+      btn(imp?'reviewImport':'edit','Назад','link')+btn('deploy',imp?'Импортировать':'Применить'));
+  } else if(act==='deploy') {
+    d.publish=$('publish').checked;
+    finish(d,d.state==='existing'?'import':'apply');
+  } else if(act==='empty'||act.startsWith('restore-')) {
+    const index=act==='empty'?0:Number(act.split('-')[1]);
+    const v=d.history[index];
+    screen('Восстановление','Вернуть рабочую версию?',
+      `<p>${escapeText(d.name)} · ${mac(d)}</p>${scheme({...d,...v,on:false})}
+      ${kv('Проверенная версия',v.date)}${kv('Модель и доступ','Проверены')}
+      ${kv('Flash и RAM',d.state==='empty'?'Конфигурации нет':'Будет сделана копия')}
+      <div class="warn">Запишем эту версию и применим её. Загрузка с портала отключится. Работа выходов может прерваться.</div>`,
+      cancel+btn('confirm-'+index,'Подтвердить'));
+  } else if(act.startsWith('confirm-')) {
+    const v=d.history[Number(act.split('-')[1])];
+    d.input=v.input; d.out=v.out; d.on=false;
+    finish(d,'restore');
+  } else if(act==='history') {
+    screen('История',d.name,
+      `<p>Проверенные версии · ${mac(d)}</p>`+d.history.map((v,i)=>`<div class="row kv between"><div>
+        <strong>${v.date}</strong><br><small>${v.input||'Без кнопки'} → ${v.out}</small></div>
+        ${d.state==='auth'?'':btn('restore-'+i,'Выбрать','quiet')}</div>`).join('')+
+        (d.state==='auth'?'<div class="warn">Для восстановления сначала подтвердите доступ к контроллеру.</div>':''),
+      btn('close','Закрыть','quiet'));
+  } else if(act==='auth') {
+    screen('Проверка доступа','Нужен новый пароль',
+      `<p>Контроллер ответил HTTP 401. Это не означает, что конфигурация потеряна.</p>${outline()}
+       <div class="note">В макете повторная проверка использует новый тестовый пароль.</div>`,
+      cancel+btn('reauth','Проверить с новым паролем'));
+  } else if(act==='reauth') {
+    d.state='ready';
+    d.events.push('Доступ подтверждён','Flash и RAM совпадают');
+    render();
+    screen('Доступ подтверждён','Конфигурация на месте',
+      `<p>Схема совпадает с последней рабочей версией. Восстановление не требуется.</p>${scheme(d)}`,btn('close','Готово'));
+  } else if(act==='ready') {
+    screen('Схема · '+ip(d),d.name,
+      `${scheme(d)}${kv('Свет',d.on?'Включён':'Выключен')}${kv('Сущность в демо',d.publish===false?'Не опубликована':entity(d))}
+      <div class="note">Проверьте работу схемы в макете. Реальных команд не отправляется.</div>`,
+      btn('close','Закрыть','link')+btn('toggle',d.input?'Нажать кнопку':'Переключить свет'));
+  } else if(act==='toggle') {
+    d.on=!d.on;
+    d.events.push(`MQTT · out${d.id}/door → ${d.on?'ON':'OFF'}`);
+    handle(d,'ready');
+  } else if(act==='logs') {
+    const entries=[`mDNS · LightHub 3D${d.id} · ${ip(d)}`,...d.events];
+    if(d.state==='auth') entries.push('HTTP · 401 · нужен доступ');
+    if(d.state==='empty') entries.push('HTTP · Flash и RAM пусты');
+    if(d.state==='ready') entries.push(`MQTT · lh${d.id}/$state → ready`);
+    screen('Журнал · демо',d.name,`<p>События устройства и сообщения MQTT</p><div class="log">${escapeText(entries.join('\n'))}</div>`,btn('close','Закрыть','quiet'));
+  }
+}
+document.addEventListener('click',e=>{
+  const b=e.target.closest('button[data-act]');
+  if(!b) return;
+  if(b.dataset.act==='close') return dialog.close();
+  handle(devices.find(d=>d.id===Number(b.dataset.device)),b.dataset.act);
+});
+render();
+</script>
+</body>
+</html>

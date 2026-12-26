@@ -1,0 +1,17 @@
+configuration:
+  interface_ip:
+    name: Локальный IP интерфейса
+    description: IPv4 на стороне HA OS для поиска и чтения плат. Пусто — все подходящие частные сети.
+  mqtt_host:
+    name: Адрес брокера MQTT
+    description: Имя или IP без схемы. Пусто — использовать сервис Supervisor.
+  mqtt_port:
+    name: Порт MQTT
+  mqtt_tls:
+    name: TLS для внешнего брокера
+  mqtt_username:
+    name: Пользователь MQTT для Studio
+  mqtt_password:
+    name: Пароль MQTT для Studio
+  discovery_prefix:
+    name: Префикс MQTT Discovery

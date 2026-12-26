@@ -1,0 +1,53 @@
+export type Candidate = { mac: string; name: string; ip: string; port: number }
+export type Relay = { key: string; pin: number; command: string; state: string; availability: string }
+export type Snapshot = {
+  id: string
+  created: string
+  fw: string
+  mpu: string
+  stored: string
+  active: number
+  etag: string | null
+  saved_etag: string | null
+  items: number
+  inputs: number
+  different: number | null
+  flash_size: number
+  ram_size: number
+  relays: Relay[]
+}
+export type Device = Candidate & { id: string; snapshot: Snapshot; remembered: number }
+export type Publication = {
+  device: string
+  key: string
+  action: string
+  topic: string
+  value: string | null
+  availability: string | null
+  name: string
+}
+export type Context = {
+  dev: boolean
+  interfaces: string[]
+  mqtt: 'missing' | 'online' | 'offline'
+  publications: Publication[]
+  sync_failed: boolean
+}
+
+export async function api<T>(path: string, data?: object, method = data ? 'POST' : 'GET'): Promise<T> {
+  const res = await fetch(`./api/v1/${path}`, {
+    method,
+    headers: { 'X-LightHub-Studio': '1', 'Content-Type': 'application/json' },
+    body: data ? JSON.stringify(data) : undefined,
+  })
+  if (!res.headers.get('content-type')?.includes('application/json'))
+    throw new Error('Сеанс прерван. Откройте Studio заново.')
+  const value = await res.json()
+  if (!res.ok) throw new Error(value.detail || 'Не удалось выполнить операцию.')
+  return value
+}
+
+export const address = (c: Candidate) => c.ip + (c.port === 80 ? '' : `:${c.port}`)
+export const mac = (c: Candidate) => c.mac.match(/../g)?.join(':')
+export const date = (s: string) =>
+  new Date(s).toLocaleString('ru-RU', { dateStyle: 'short', timeStyle: 'medium' })

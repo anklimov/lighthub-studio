@@ -1,0 +1,17 @@
+configuration:
+  interface_ip:
+    name: Local interface IP
+    description: HA OS IPv4 address for device discovery and HTTP. Leave empty for all eligible private networks.
+  mqtt_host:
+    name: MQTT broker
+    description: Hostname or IP without scheme. Leave empty to use the Supervisor MQTT service.
+  mqtt_port:
+    name: MQTT port
+  mqtt_tls:
+    name: TLS for external broker
+  mqtt_username:
+    name: Studio MQTT username
+  mqtt_password:
+    name: Studio MQTT password
+  discovery_prefix:
+    name: MQTT discovery prefix

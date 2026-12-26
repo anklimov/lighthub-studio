@@ -1,0 +1,140 @@
+import json
+import os
+import sqlite3
+from datetime import UTC, datetime
+from uuid import uuid4
+
+from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+
+from . import StudioError
+
+
+class Store:
+    """Single writer. Encrypt documents before SQLite sees them, including journals."""
+
+    def __init__(self, path):
+        path.mkdir(mode=0o700, parents=True, exist_ok=True)
+        key = path / "studio.key"
+        database = path / "studio.sqlite"
+        if not key.exists():
+            if database.exists():
+                raise RuntimeError("Missing studio.key. Restore it together with studio.sqlite.")
+            with os.fdopen(os.open(key, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600), "wb") as file:
+                file.write(AESGCM.generate_key(256))
+        self.cipher = AESGCM(key.read_bytes())
+        self.db = sqlite3.connect(database)
+        self.db.row_factory = sqlite3.Row
+        self.db.executescript("""
+            PRAGMA foreign_keys=ON;
+            CREATE TABLE IF NOT EXISTS device (
+                id TEXT PRIMARY KEY, mac TEXT UNIQUE NOT NULL, name TEXT, ip TEXT, port INTEGER,
+                auth BLOB, latest TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS snapshot (
+                id TEXT PRIMARY KEY, device TEXT REFERENCES device, created TEXT,
+                summary BLOB, info BLOB, flash BLOB, ram BLOB
+            );
+            CREATE INDEX IF NOT EXISTS history ON snapshot(device, created DESC);
+            CREATE TABLE IF NOT EXISTS publication (
+                device TEXT REFERENCES device, item TEXT, channel TEXT UNIQUE,
+                broker TEXT, topic TEXT UNIQUE, payload TEXT, action TEXT,
+                PRIMARY KEY(device, item)
+            );
+        """)
+
+    def seal(self, label, value):
+        if value is None:
+            return None
+        nonce = os.urandom(12)
+        if not isinstance(value, bytes):
+            value = json.dumps(value, ensure_ascii=False).encode()
+        return b"\x01" + nonce + self.cipher.encrypt(nonce, value, label.encode())
+
+    def open(self, label, data):
+        if data[0] != 1:
+            raise StudioError("Неизвестный формат снимка.")
+        return self.cipher.decrypt(data[1:13], data[13:], label.encode())
+
+    def get(self, device):
+        row = self.db.execute("SELECT * FROM device WHERE id=?", (device,)).fetchone()
+        if not row:
+            raise StudioError("Устройство не найдено.", 404)
+        return row
+
+    def credentials(self, row):
+        if not row["auth"]:
+            raise StudioError("Для повторного чтения введите логин и пароль.")
+        return tuple(json.loads(self.open(row["id"] + ":auth", row["auth"])))
+
+    def save(self, snapshot, name, ip, port, auth=None):
+        summary = snapshot.summary()
+        mac = summary["mac"]
+        row = self.db.execute("SELECT id FROM device WHERE mac=?", (mac,)).fetchone()
+        device = row["id"] if row else uuid4().hex
+        sid = uuid4().hex
+        created = datetime.now(UTC).isoformat()
+        fields = {
+            "summary": summary,
+            "info": snapshot.info,
+            "flash": snapshot.flash,
+            "ram": snapshot.ram,
+        }
+        with self.db:
+            self.db.execute(
+                """
+                INSERT INTO device VALUES(?,?,?,?,?,?,?) ON CONFLICT(mac) DO UPDATE SET
+                    name=excluded.name, ip=excluded.ip, port=excluded.port,
+                    auth=excluded.auth, latest=excluded.latest
+            """,
+                (device, mac, name, ip, port, self.seal(device + ":auth", auth), sid),
+            )
+            self.db.execute(
+                "INSERT INTO snapshot VALUES(?,?,?,?,?,?,?)",
+                (sid, device, created, *(self.seal(sid + ":" + k, v) for k, v in fields.items())),
+            )
+        return device
+
+    def history(self, device, limit=50):
+        rows = self.db.execute(
+            """
+            SELECT id, created, summary FROM snapshot WHERE device=? ORDER BY created DESC LIMIT ?
+        """,
+            (device, limit),
+        )
+        return [
+            dict(
+                id=r["id"],
+                created=r["created"],
+                **json.loads(self.open(r["id"] + ":summary", r["summary"])),
+            )
+            for r in rows
+        ]
+
+    def devices(self):
+        rows = self.db.execute(
+            "SELECT id, mac, name, ip, port, auth IS NOT NULL AS remembered FROM device ORDER BY name"
+        )
+        return [dict(row, snapshot=self.history(row["id"], 1)[0]) for row in rows]
+
+    def publications(self):
+        return self.db.execute("SELECT * FROM publication WHERE action != 'removed'").fetchall()
+
+    def publication(self, device, key):
+        return self.db.execute(
+            "SELECT * FROM publication WHERE device=? AND item=?", (device, key)
+        ).fetchone()
+
+    def queue(self, device, key, channel, broker, topic, payload):
+        with self.db:
+            self.db.execute(
+                """
+                INSERT INTO publication VALUES(?,?,?,?,?,?,'publish')
+                ON CONFLICT(device,item) DO UPDATE SET payload=excluded.payload,
+                    broker=excluded.broker, topic=excluded.topic, action='publish'
+            """,
+                (device, key, channel, broker, topic, json.dumps(payload, ensure_ascii=False)),
+            )
+
+    def action(self, channel, action):
+        with self.db:
+            self.db.execute("UPDATE publication SET action=? WHERE channel=?", (action, channel))

@@ -1,0 +1,668 @@
+import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react'
+import { createRoot } from 'react-dom/client'
+import {
+  ArrowRight,
+  Check,
+  ChevronDown,
+  CircleAlert,
+  CircleHelp,
+  Cpu,
+  Database,
+  History,
+  Home,
+  KeyRound,
+  Layers,
+  Lightbulb,
+  LoaderCircle,
+  LockKeyhole,
+  Network,
+  Plus,
+  Radio,
+  RefreshCw,
+  ScanLine,
+  Server,
+  ShieldCheck,
+  Trash2,
+  X,
+} from 'lucide-react'
+import {
+  api,
+  address,
+  date,
+  mac,
+  type Candidate,
+  type Context,
+  type Device,
+  type Publication,
+  type Snapshot,
+} from './api'
+import './style.css'
+
+type Modal =
+  | { kind: 'manual' | 'network' }
+  | { kind: 'access'; target: Candidate; device?: Device }
+  | { kind: 'history' | 'forget'; device: Device }
+  | { kind: 'publish'; device: Device; channel?: string }
+  | { kind: 'remove'; device: Device; pub: Publication }
+
+const mqttLabel = { missing: 'Не настроен', offline: 'Нет связи', online: 'Подключён' }
+const pubLabel: Record<string, string> = {
+  other: 'Другой брокер',
+  sent: 'Принято брокером',
+  remove: 'Удаление',
+  publish: 'Ожидает отправки',
+}
+const errorText = (e: unknown) => (e instanceof Error ? e.message : 'Нет связи со Studio.')
+const spin = <LoaderCircle className="spin" />
+const board = <img className="board" src="./controller.svg" alt="" />
+
+function Credentials({ device }: { device?: Device }) {
+  const [saved, setSaved] = useState(Boolean(device?.remembered))
+  return (
+    <>
+      {!!device?.remembered && (
+        <label className="check">
+          <input
+            type="checkbox"
+            name="saved"
+            checked={saved}
+            onChange={(e) => setSaved(e.target.checked)}
+          />
+          Использовать сохранённый доступ
+        </label>
+      )}
+      {!saved && (
+        <div className="fields">
+          <label>
+            Логин
+            <input name="username" required maxLength={64} autoComplete="username" />
+          </label>
+          <label>
+            Пароль
+            <input type="password" name="password" maxLength={128} autoComplete="current-password" />
+          </label>
+        </div>
+      )}
+    </>
+  )
+}
+
+function Versions({ device }: { device: Device }) {
+  const [list, setList] = useState<Snapshot[]>([])
+  const [error, setError] = useState('')
+  useEffect(() => {
+    api<Snapshot[]>(`devices/${device.id}/snapshots`)
+      .then(setList)
+      .catch((e) => setError(errorText(e)))
+  }, [device])
+  return (
+    <>
+      <p>Последние снимки · {device.name}. Сохранены отдельно от эталонного проекта.</p>
+      {error || (!list.length && spin)}
+      {list.map((s, i) => (
+        <details key={s.id} open={i === 0}>
+          <summary>
+            <LockKeyhole />
+            {date(s.created)}
+            <ChevronDown />
+          </summary>
+          <dl>
+            <dt>Прошивка</dt>
+            <dd>{s.fw}</dd>
+            <dt>Flash</dt>
+            <dd>{s.flash_size ? `${s.flash_size} Б · ${s.saved_etag || 'без ETag'}` : s.stored}</dd>
+            <dt>RAM</dt>
+            <dd>{s.ram_size ? `${s.ram_size} Б · ${s.etag || 'без ETag'}` : 'не активна'}</dd>
+            <dt>Каналы / входы</dt>
+            <dd>
+              {s.items} / {s.inputs}
+            </dd>
+            <dt>Различия в items</dt>
+            <dd>{s.different ?? 'нет пары'}</dd>
+          </dl>
+        </details>
+      ))}
+    </>
+  )
+}
+
+function Dialog({
+  modal,
+  ctx,
+  close,
+  submit,
+}: {
+  modal: Modal
+  ctx?: Context
+  close: () => void
+  submit: (data: FormData) => Promise<void>
+}) {
+  const ref = useRef<HTMLDialogElement>(null)
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+  const [channel, setChannel] = useState(
+    modal.kind === 'publish' ? modal.channel || modal.device.snapshot.relays[0]?.key : '',
+  )
+  useEffect(() => {
+    ref.current?.showModal()
+  }, [])
+  async function send(e: FormEvent<HTMLFormElement>) {
+    e.preventDefault()
+    if (busy) return
+    const data = new FormData(e.currentTarget)
+    setBusy(true)
+    setError('')
+    try {
+      await submit(data)
+    } catch (e) {
+      setError(errorText(e))
+    } finally {
+      setBusy(false)
+    }
+  }
+  let title = '',
+    action = '',
+    body: ReactNode,
+    danger = false
+  if (modal.kind === 'manual') {
+    title = 'Указать адрес'
+    action = 'Проверить адрес'
+    body = (
+      <>
+        <p>Введите локальный IPv4 и HTTP-порт LightHub. Сначала проверим MAC без пароля.</p>
+        <div className="fields manual">
+          <label>
+            IP-адрес
+            <input required name="ip" placeholder="192.168.1.20" autoFocus maxLength={15} />
+          </label>
+          <label>
+            Порт
+            <input required name="port" type="number" defaultValue={80} min={1} max={65535} />
+          </label>
+        </div>
+        <small>Интерфейс Studio: {ctx?.interfaces.join(', ') || 'не найден'}</small>
+      </>
+    )
+  } else if (modal.kind === 'access') {
+    const { device, target } = modal
+    title = device ? 'Новый снимок' : 'Подключить контроллер'
+    action = device ? 'Создать снимок' : 'Проверить и импортировать'
+    body = (
+      <>
+        <div className="identity">
+          {board}
+          <div>
+            <strong>{address(target)}</strong>
+            <code>{mac(target)}</code>
+          </div>
+        </div>
+        <label>
+          Название контроллера
+          <input name="name" required maxLength={64} defaultValue={device?.name || target.name} />
+        </label>
+        <Credentials device={device} />
+        <label className="check">
+          <input type="checkbox" name="remember" defaultChecked={!!device?.remembered} />
+          Запомнить доступ в зашифрованном виде
+        </label>
+        <div className="note">
+          <ShieldCheck />
+          Studio прочитает Flash и RAM по HTTP и зашифрует снимок. Настройки на плате не изменятся.
+        </div>
+      </>
+    )
+  } else if (modal.kind === 'history') {
+    title = 'История снимков'
+    body = <Versions device={modal.device} />
+  } else if (modal.kind === 'network') {
+    title = 'Сеть и сервисы'
+    body = (
+      <>
+        <dl>
+          <dt>Studio 0.1.0</dt>
+          <dd>{ctx?.dev ? 'Локальный запуск' : 'HA Ingress'}</dd>
+          <dt>Интерфейс</dt>
+          <dd>{ctx?.interfaces.join(', ') || 'не найден'}</dd>
+          <dt>MQTT</dt>
+          <dd>{ctx ? mqttLabel[ctx.mqtt] : 'Проверка…'}</dd>
+          <dt>Защита снимков</dt>
+          <dd>AES-256-GCM</dd>
+        </dl>
+        <h3>Поиск устройств</h3>
+        <p>
+          Для mDNS нужна общая сеть с платой. Для отдельной LAN или VLAN укажите IP интерфейса Studio в
+          настройке interface_ip и перезапустите приложение.
+        </p>
+        <h3>Подключение к Home Assistant</h3>
+        <p>
+          Подключите интеграцию MQTT к брокеру контроллера. Studio использует сервис MQTT Supervisor или
+          адрес mqtt_host из настроек приложения. После изменения настроек перезапустите Studio.
+        </p>
+        <p>
+          Для импорта нужна прошивка с API v1. Используйте доверенную сеть: плата принимает пароль по HTTP.
+        </p>
+      </>
+    )
+  } else if (modal.kind === 'publish') {
+    const { device } = modal
+    const relay = device.snapshot.relays.find((r) => r.key === channel)
+    const existing = ctx?.publications.find((p) => p.device === device.id && p.key === channel)
+    title = 'Свет в Home Assistant'
+    action = ctx?.mqtt === 'online' ? 'Опубликовать' : ''
+    body = (
+      <>
+        <p>{device.name} · MQTT Discovery</p>
+        <label>
+          Реле
+          <select name="key" value={channel} onChange={(e) => setChannel(e.target.value)}>
+            {device.snapshot.relays.map((r) => (
+              <option key={r.key} value={r.key}>
+                {r.key} · пин {Math.abs(r.pin)}
+                {r.pin < 0 ? ' · инверсия' : ''}
+              </option>
+            ))}
+          </select>
+        </label>
+        <label>
+          Название светильника
+          <input
+            key={channel}
+            name="name"
+            required
+            maxLength={64}
+            defaultValue={existing?.name || channel}
+          />
+        </label>
+        <dl>
+          <dt>Команда</dt>
+          <dd>{relay?.command}</dd>
+          <dt>Состояние</dt>
+          <dd>{relay?.state}</dd>
+          <dt>Доступность</dt>
+          <dd>{relay?.availability}</dd>
+        </dl>
+        {action ? (
+          <>
+            <Credentials device={device} />
+            <label className="check">
+              <input type="checkbox" required />
+              Канал не дублирует другую сущность в HA
+            </label>
+            <div className="note">
+              <Lightbulb />
+              Проверим плату и отправим описание света брокеру. Проверить сущность можно в разделе
+              «Устройства и службы → MQTT».
+            </div>
+          </>
+        ) : (
+          <div className="note">
+            <CircleAlert />
+            Подключите Studio к брокеру контроллера в настройках приложения и повторите публикацию.
+          </div>
+        )}
+      </>
+    )
+  } else if (modal.kind === 'remove') {
+    title = 'Убрать свет из HA?'
+    action = 'Удалить публикацию'
+    danger = true
+    body = (
+      <p>
+        Удалить описание «{modal.pub.name}» из MQTT Discovery? Связанные автоматизации HA могут перестать
+        работать.
+      </p>
+    )
+  } else if (modal.kind === 'forget') {
+    title = 'Забыть доступ?'
+    action = 'Забыть'
+    danger = true
+    body = (
+      <p>
+        Для следующего чтения {modal.device.name} потребуется снова ввести пароль. Снимки останутся
+        доступны.
+      </p>
+    )
+  }
+  return (
+    <dialog
+      ref={ref}
+      aria-labelledby="modal-title"
+      onCancel={(e) => {
+        e.preventDefault()
+        if (!busy) close()
+      }}
+    >
+      <form onSubmit={send}>
+        <div className="row">
+          <h2 id="modal-title">{title}</h2>
+          <button type="button" className="icon" aria-label="Закрыть" onClick={close} disabled={busy}>
+            <X />
+          </button>
+        </div>
+        {body}
+        {error && (
+          <div className="error" role="alert">
+            {error}
+          </div>
+        )}
+        <div className="actions">
+          <button type="button" className="secondary" disabled={busy} onClick={close}>
+            {action ? 'Отмена' : 'Закрыть'}
+          </button>
+          {action && (
+            <button className={danger ? 'danger' : ''} disabled={busy}>
+              {busy ? spin : null}
+              {action}
+            </button>
+          )}
+        </div>
+      </form>
+    </dialog>
+  )
+}
+
+function App() {
+  const [ctx, setCtx] = useState<Context>()
+  const [devices, setDevices] = useState<Device[]>([])
+  const [found, setFound] = useState<Candidate[]>([])
+  const [scanning, setScanning] = useState(false)
+  const [modal, setModal] = useState<Modal>()
+  const [error, setError] = useState('')
+  const [notice, setNotice] = useState('')
+  const [connectionError, setConnectionError] = useState('')
+
+  async function refresh() {
+    const [context, devices] = await Promise.all([api<Context>('context'), api<Device[]>('devices')])
+    setCtx(context)
+    setDevices(devices)
+    setConnectionError('')
+  }
+  async function scan() {
+    setScanning(true)
+    setError('')
+    try {
+      const list = await api<Candidate[]>('discovery')
+      setFound(list.sort((a, b) => a.ip.localeCompare(b.ip, 'en', { numeric: true })))
+    } catch (e) {
+      setError(errorText(e))
+    } finally {
+      setScanning(false)
+    }
+  }
+  useEffect(() => {
+    const update = () => refresh().catch((e) => setConnectionError(errorText(e)))
+    update()
+    scan()
+    const id = setInterval(() => {
+      if (!document.hidden) update()
+    }, 6000)
+    return () => clearInterval(id)
+  }, [])
+  useEffect(() => {
+    const id = setTimeout(() => setNotice(''), 6500)
+    return () => clearTimeout(id)
+  }, [notice])
+
+  function access(target: Candidate) {
+    setModal({ kind: 'access', target, device: devices.find((d) => d.mac === target.mac) })
+  }
+  async function submit(data: FormData) {
+    if (!modal) return
+    const values = Object.fromEntries(data)
+    const auth = {
+      username: values.username || '',
+      password: values.password || '',
+      saved: data.has('saved'),
+    }
+    let message = ''
+    if (modal.kind === 'manual') {
+      const target = await api<Candidate>('probes', {
+        ip: String(values.ip).trim(),
+        port: Number(values.port),
+      })
+      access(target)
+      return
+    } else if (modal.kind === 'access') {
+      const { ip, port, mac } = modal.target
+      await api(`devices/${mac}/adopt`, {
+        ip,
+        port,
+        mac,
+        name: values.name,
+        remember: data.has('remember'),
+        ...auth,
+      })
+      message = 'Доступ подтверждён. Зашифрованный снимок сохранён.'
+    } else if (modal.kind === 'publish') {
+      await api(`devices/${modal.device.id}/publish`, {
+        ...auth,
+        key: values.key,
+        name: values.name,
+        snapshot: modal.device.snapshot.id,
+      })
+      message = 'Брокер принял описание. Проверьте устройство в Home Assistant → MQTT.'
+    } else if (modal.kind === 'remove') {
+      await api(
+        `devices/${modal.device.id}/publications/${encodeURIComponent(modal.pub.key)}`,
+        undefined,
+        'DELETE',
+      )
+      message = 'Публикация удалена.'
+    } else if (modal.kind === 'forget') {
+      await api(`devices/${modal.device.id}/access/http`, undefined, 'DELETE')
+      message = 'Доступ удалён.'
+    }
+    setModal(undefined)
+    setNotice(message)
+    await refresh().catch((e) => setConnectionError(errorText(e)))
+  }
+  const candidates = found.filter((c) => !devices.some((d) => d.mac === c.mac && address(c) === address(d)))
+  return (
+    <>
+      <header>
+        <div className="wrap row">
+          <div className="logo">
+            <img src="./mark.svg" alt="" />
+            LightHub <span>Studio</span>
+          </div>
+          <div className="tools">
+            <button className="health" onClick={() => setModal({ kind: 'network' })}>
+              <i className={ctx?.mqtt === 'online' && !connectionError ? 'online' : ''} />
+              MQTT <span>{connectionError ? 'Нет связи' : ctx ? mqttLabel[ctx.mqtt] : '…'}</span>
+            </button>
+            <button
+              className="icon"
+              aria-label="Сеть и сервисы"
+              title="Сеть и сервисы"
+              onClick={() => setModal({ kind: 'network' })}
+            >
+              <CircleHelp />
+            </button>
+          </div>
+        </div>
+      </header>
+      <main className="wrap">
+        <div className="row heading">
+          <div>
+            <h1>Контроллеры</h1>
+            <p>Подключение LightHub и импорт настроек в Home Assistant</p>
+          </div>
+          <div className="tools">
+            <button className="secondary" disabled={scanning} onClick={scan}>
+              <RefreshCw className={scanning ? 'spin' : ''} />
+              {scanning ? 'Поиск…' : 'Повторить поиск'}
+            </button>
+            <button onClick={() => setModal({ kind: 'manual' })}>
+              <Plus />
+              Указать адрес
+            </button>
+          </div>
+        </div>
+        {connectionError && (
+          <div role="alert" className="error">
+            {connectionError}
+          </div>
+        )}
+        {ctx?.sync_failed && (
+          <div className="error">Не удалось повторить публикацию. Проверьте доступ к MQTT.</div>
+        )}
+        {!!devices.length && (
+          <section>
+            <h2>
+              <Layers />
+              Мои контроллеры <b>{devices.length}</b>
+            </h2>
+            {devices.map((d) => {
+              const s = d.snapshot
+              const pubs = ctx?.publications.filter((p) => p.device === d.id) || []
+              return (
+                <article className="device" key={d.id}>
+                  <div className="deviceMain">
+                    <div className="identity">
+                      {board}
+                      <div>
+                        <h3>{d.name}</h3>
+                        <code>{address(d)}</code>
+                        <small>{mac(d)}</small>
+                      </div>
+                    </div>
+                    <div>
+                      <strong>
+                        <Cpu />
+                        {s.mpu.toUpperCase()} · {s.items} кан.
+                      </strong>
+                      <small>
+                        Входы: {s.inputs} · Реле: {s.relays.length}
+                      </small>
+                    </div>
+                    <div>
+                      <strong>
+                        <LockKeyhole />
+                        Снимок сохранён
+                      </strong>
+                      <small>{date(s.created)}</small>
+                    </div>
+                    {s.relays.length ? (
+                      <button onClick={() => setModal({ kind: 'publish', device: d })}>
+                        <Home />
+                        Свет в HA
+                      </button>
+                    ) : (
+                      <small>Нет подходящих реле в RAM</small>
+                    )}
+                  </div>
+                  {pubs.map((pub) => (
+                    <div className="publication" key={pub.key}>
+                      <strong>
+                        <Lightbulb />
+                        {pub.name}
+                      </strong>
+                      <span>{pubLabel[pub.action]}</span>
+                      <span>
+                        {pub.availability === 'disconnected'
+                          ? 'Нет связи с платой'
+                          : pub.value
+                            ? `Статус MQTT: ${pub.value}`
+                            : 'Нет статуса реле'}
+                      </span>
+                      <button
+                        className="icon"
+                        aria-label={`Удалить ${pub.name}`}
+                        onClick={() => setModal({ kind: 'remove', device: d, pub })}
+                      >
+                        <Trash2 />
+                      </button>
+                    </div>
+                  ))}
+                  <div className="foot">
+                    <button onClick={() => access(d)}>
+                      <Database />
+                      Новый снимок
+                    </button>
+                    <button onClick={() => setModal({ kind: 'history', device: d })}>
+                      <History />
+                      История
+                    </button>
+                    {!!d.remembered && (
+                      <button onClick={() => setModal({ kind: 'forget', device: d })}>
+                        <KeyRound />
+                        Забыть доступ
+                      </button>
+                    )}
+                  </div>
+                </article>
+              )
+            })}
+          </section>
+        )}
+        <section>
+          <div className="row group">
+            <h2>
+              <Radio />
+              Обнаружено в сети <b>{candidates.length}</b>
+            </h2>
+            <button className="interface" onClick={() => setModal({ kind: 'network' })}>
+              <Network />
+              {ctx?.interfaces.join(' · ') || 'Сеть'}
+              <ChevronDown />
+            </button>
+          </div>
+          {error && (
+            <div role="alert" className="error">
+              {error}
+            </div>
+          )}
+          <div className="grid">
+            {candidates.map((c) => (
+              <article key={address(c)} className="candidate">
+                <div className="picture">{board}</div>
+                <div className="status">
+                  <i className="online" />
+                  mDNS
+                </div>
+                <h3>{c.name}</h3>
+                <div className="addr">
+                  <Server />
+                  {address(c)}
+                </div>
+                <code>MAC &nbsp;{mac(c)}</code>
+                <button onClick={() => access(c)}>
+                  {devices.some((d) => d.mac === c.mac) ? 'Сверить адрес' : 'Подключить'}
+                  <ArrowRight />
+                </button>
+              </article>
+            ))}
+          </div>
+          {!candidates.length && !error && (
+            <article className="empty">
+              {scanning ? spin : <ScanLine />}
+              <h3>{scanning ? 'Ищем LightHub в локальной сети…' : 'Новых контроллеров не найдено'}</h3>
+              {!scanning && <p>Проверьте питание и VLAN или укажите IP-адрес вручную.</p>}
+            </article>
+          )}
+        </section>
+        <footer>
+          <ShieldCheck />
+          При подключении Studio только читает настройки и сохраняет зашифрованный снимок.
+        </footer>
+      </main>
+      {modal && (
+        <Dialog
+          key={modal.kind}
+          modal={modal}
+          ctx={ctx}
+          close={() => setModal(undefined)}
+          submit={submit}
+        />
+      )}
+      {notice && (
+        <div className="toast" role="status">
+          <Check />
+          {notice}
+        </div>
+      )}
+    </>
+  )
+}
+
+createRoot(document.getElementById('root')!).render(<App />)

@@ -1,0 +1,11 @@
+.venv/
+__pycache__/
+.pytest_cache/
+.ruff_cache/
+*.pyc
+.studio/
+node_modules/
+dist/
+.DS_Store
+*.tar.gz
+*.lhbak
