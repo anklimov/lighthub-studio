@@ -12,7 +12,13 @@ export type Summary = {
   revision: number
   baseline: number | null
 }
-export type DocumentState = { text: string; layout: Layout; board: string | null; base: number }
+export type DocumentState = {
+  text: string
+  layout: Layout
+  annotations: Record<string, string>
+  board: string | null
+  base: number
+}
 export type Project = Summary &
   DocumentState & {
     source: string

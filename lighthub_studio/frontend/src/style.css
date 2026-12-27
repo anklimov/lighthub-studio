@@ -550,9 +550,54 @@ dialog.journal-dialog {
   font: 12px/1.5 monospace;
 }
 .journal div {
+  --severity: #607087;
   white-space: pre-wrap;
   border-top: 1px solid var(--line);
-  padding: 6px 0;
+  border-left: 3px solid var(--severity);
+  padding: 6px 9px;
+}
+.journal [data-level='0'],
+.journal [data-level='1'],
+.journal [data-level='2'],
+.journal [data-level='3'] {
+  --severity: #b42336;
+  background: #fff1f2;
+  color: #912035;
+}
+.journal [data-level='4'] {
+  --severity: #985100;
+  background: #fff7e6;
+  color: #834309;
+}
+.journal [data-level='5'] {
+  --severity: #6f42b5;
+}
+.journal [data-level='6'] {
+  --severity: #07736c;
+}
+.journal [data-level='7'] {
+  --severity: #4e6485;
+  color: #516587;
+}
+.journal .severity {
+  color: white;
+  background: var(--severity);
+  border-radius: 4px;
+  padding: 1px 5px;
+}
+.journal .log-key {
+  color: #2256aa;
+}
+.journal [data-key='MQTT:'] {
+  color: #006e62;
+}
+.journal [data-key='MBUS:'],
+.journal [data-key='MODBUS:'] {
+  color: #7137ab;
+}
+.journal [data-key='CAN:'],
+.journal [data-key='DMX:'] {
+  color: #9c4a0b;
 }
 .topics {
   overflow-wrap: anywhere;

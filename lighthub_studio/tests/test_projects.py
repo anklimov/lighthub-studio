@@ -10,7 +10,14 @@ from lighthub_core.transfer import export_history, import_history, pack, unpack
 
 def test_snapshot_is_not_the_master(tmp_path):
     store = Store(tmp_path)
-    info = {"mac": "001122334455", "mpu": "due", "cs": 53, "active": 1, "stored": "present"}
+    info = {
+        "mac": "001122334455",
+        "mpu": "due",
+        "cs": 53,
+        "active": 1,
+        "stored": "present",
+        "build": {"protected": [25, 42]},
+    }
     flash = b'{"mqtt":["demo","localhost",1883,"user","mqtt-private"],"items":{"lamp":[6,25],"future":[999,1.2300e+4]},"in":[{"#":42,"item":"lamp","scmd":"ON"}],"extra":{"secret":"opaque"}}'
     ram = flash.replace(b'"ON"', b'"OFF"')
     device = store.save(Snapshot(info, flash, ram), "Test", "192.168.10.3", 80)
@@ -104,7 +111,13 @@ def test_portable_history_uses_independent_key(tmp_path):
     original = '{"items":{},"mqtt":["demo","host",1883,"user","mqtt-private"]}'
     p = source.create("Example", None, "file", None, original)
     source.save(
-        p["id"], 1, p["text"].replace("host", "host2"), {"item:x": {"x": 4, "y": 1}}, "lh22", True
+        p["id"],
+        1,
+        p["text"].replace("host", "host2"),
+        {"item:x": {"x": 4, "y": 1}},
+        "lh22",
+        True,
+        annotations={"item:x": "Гостиная"},
     )
     password = "portable-archive"
     blob = pack(export_history(source, p["id"], 2), password)
@@ -120,6 +133,9 @@ def test_portable_history_uses_independent_key(tmp_path):
     restored = import_history(target, archive, "Copy", None, None)
     assert restored["revision"] == 2 and restored["baseline"] is None
     assert restored["layout"]["item:x"]["x"] == 4 and restored["board"] == "lh22"
+    assert restored["annotations"] == {"item:x": "Гостиная"}
+    assert not target.read(restored["id"], 1)["annotations"]
+    assert "Гостиная" not in target.artifact(restored["id"], 2).decode()
     assert "mqtt-private" not in str(restored)
     assert json.loads(target.artifact(restored["id"], 1)) == json.loads(original)
     assert json.loads(target.artifact(restored["id"], 2))["mqtt"][1] == "host2"

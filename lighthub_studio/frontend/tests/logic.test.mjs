@@ -2,6 +2,10 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import {
   changeInputPin,
+  boardOf,
+  heading,
+  nodeLabel,
+  remapNode,
   connect,
   connectPort,
   editWire,
@@ -11,6 +15,30 @@ import {
   removeWire,
   setIntervalMap,
 } from '../src/logic.ts'
+import { readFileSync } from 'node:fs'
+
+test('board pin labels, signed pins and node annotations stay separate from command addressing', () => {
+  const board = boardOf(
+    JSON.parse(readFileSync(new URL('../../lighthub_core/boards.json', import.meta.url))),
+    'lh22',
+  )
+  const raw =
+    '{"in":[{"#":55,"T":2,"act":[{"click":{"item":"AC","icmd":"ON"}}]},{"#":54,"T":128}],"items":{"AC":[6,-24]}}'
+  const notes = { 'in:55:0': 'Выкл. Гостиная', 'in:55:0:act:0': 'Левая', 'item:AC': 'Зал' }
+  const g = projectGraph(raw, board, { protected: [24, 55] }, notes)
+  assert.deepEqual(g.issues, [])
+  assert.equal(heading(g.vertices[0]), 'A1 (55) Выкл. Гостиная')
+  assert.equal(g.vertices[2].title, 'Вход 54')
+  assert.match(nodeLabel(g.vertices[3], board), /AC Зал · POUT2 \(-24\).*подпись/)
+  assert.equal(g.wires.at(-1).target, 'item:AC')
+  assert.equal(remapNode(notes, 'in:55:0', 'in:56:0')['in:56:0:act:0'], 'Левая')
+  assert.deepEqual(
+    remapNode({ 'in:55:0:act:0': 'Левая', 'in:55:0:act:1': 'Правая' }, 'in:55:0:act:0', undefined, true),
+    { 'in:55:0:act:0': 'Правая' },
+  )
+  assert.ok(projectGraph(raw.replace('-24', '53'), board).issues.length)
+  assert.ok(projectGraph(raw.replace('-24', '-55'), board).issues.length)
+})
 
 test('one click, two commands; preserve emit, extra values, order and unknown formatting', () => {
   const raw = '{"items":{"door":[6,25],"future":[99, 1.2300e-5]},"in":{"42":{"T":2,"emit":"x"}}}'

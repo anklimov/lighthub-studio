@@ -1,4 +1,13 @@
-import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react'
+import {
+  createContext,
+  useContext,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type FormEvent,
+  type ReactNode,
+} from 'react'
 import CodeMirror, { EditorView, type ReactCodeMirrorRef } from '@uiw/react-codemirror'
 import { json } from '@codemirror/lang-json'
 import { format, applyEdits } from 'jsonc-parser'
@@ -38,6 +47,9 @@ import {
   moveAction,
   patch,
   pinName,
+  heading,
+  nodeLabel,
+  remapNode,
   projectGraph,
   range,
   removeWire,
@@ -53,7 +65,13 @@ const commands = ['TOGGLE', 'ON', 'OFF', 'HALT']
 const modes = { graph: 'Схема', split: 'Вместе', json: 'JSON' }
 type Mode = keyof typeof modes
 type Panel = 'input' | 'relay' | 'versions' | 'inspect' | 'board'
-const stateOf = ({ text, layout, board, base }: Project): DocumentState => ({ text, layout, board, base })
+const stateOf = ({ text, layout, annotations, board, base }: Project): DocumentState => ({
+  text,
+  layout,
+  annotations,
+  board,
+  base,
+})
 const examples = [
   '1',
   '10',
@@ -80,6 +98,146 @@ const examples = [
   '[1,9600,"8N1",2,""]',
   '{}',
 ]
+type PinOption = { pin: number; label: string; unavailable: boolean }
+const PinOptions = createContext<PinOption[]>([])
+
+function Inspector({
+  pins,
+  disabled,
+  children,
+}: {
+  pins: PinOption[]
+  disabled: boolean
+  children: ReactNode
+}) {
+  return (
+    <PinOptions.Provider value={pins}>
+      <fieldset disabled={disabled}>{children}</fieldset>
+    </PinOptions.Provider>
+  )
+}
+
+function PinSelect({
+  label,
+  value,
+  choose,
+}: {
+  label: string
+  value?: number
+  choose: (pin: number) => void
+}) {
+  const options = useContext(PinOptions)
+  const selected = options.find((o) => o.pin === Math.abs(value ?? 0))
+  return (
+    <select
+      className="pin-choice"
+      aria-label={label}
+      value={selected?.pin ?? ''}
+      onChange={(e) => choose(Number(e.target.value))}
+    >
+      <option value="" disabled>
+        {label}
+      </option>
+      {options.map((o) => (
+        <option key={o.pin} value={o.pin} disabled={o.unavailable}>
+          {o.label}
+        </option>
+      ))}
+    </select>
+  )
+}
+
+function PinField({
+  name,
+  label,
+  initial,
+  virtual = false,
+}: {
+  name: string
+  label: string
+  initial?: number
+  virtual?: boolean
+}) {
+  const [value, setValue] = useState(String(initial ?? ''))
+  return (
+    <>
+      <label>
+        {label}
+        <input
+          required
+          name={name}
+          type="number"
+          min={virtual ? 0 : 1}
+          max={255}
+          value={value}
+          onChange={(e) => setValue(e.target.value)}
+          placeholder="Номер"
+        />
+      </label>
+      {!virtual && (
+        <PinSelect
+          label={`Выбрать: ${label}`}
+          value={Number(value)}
+          choose={(pin) => setValue(String(pin))}
+        />
+      )}
+    </>
+  )
+}
+
+function DriverArgument({ type, initial }: { type: number; initial?: string }) {
+  const [arg, setArg] = useState(initial ?? '')
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(arg)
+  } catch {
+    /* editable JSON may be incomplete */
+  }
+  const array = Array.isArray(parsed)
+  const values: unknown[] = array ? (parsed as unknown[]) : [parsed]
+  const indices = type === 3 && array ? [...values.keys(), values.length] : [0]
+  function choose(index: number, pin: number) {
+    const n = Number(values[index]) < 0 ? -pin : pin
+    if (array) setArg(patch(arg, [index], n))
+    else if (!arg.trim() && (type === 5 || type === 16)) setArg(patch(examples[type], [0], n))
+    else setArg(String(n))
+  }
+  return (
+    <>
+      <label>
+        {type === 6
+          ? 'Пин MPU · минус для инверсии'
+          : type === 3
+            ? 'Пин PWM или массив пинов'
+            : 'Аргумент драйвера · JSON'}
+        <textarea
+          rows={type === 6 ? 1 : 3}
+          name="arg"
+          required
+          value={arg}
+          onChange={(e) => setArg(e.target.value)}
+          placeholder={examples[type]}
+        />
+      </label>
+      {[3, 5, 6, 16].includes(type) &&
+        (array || !arg.trim() || typeof parsed === 'number') &&
+        indices.map((i) => (
+          <PinSelect
+            key={i}
+            label={
+              array && type === 3
+                ? i === values.length
+                  ? 'Добавить пин PWM'
+                  : `Пин PWM ${i + 1}`
+                : 'Выбрать пин MPU'
+            }
+            value={Number(values[i])}
+            choose={(pin) => choose(i, pin)}
+          />
+        ))}
+    </>
+  )
+}
 function DriverFields({ initial = 6, argument }: { initial?: number; argument?: string }) {
   const [type, setType] = useState(initial)
   return (
@@ -95,26 +253,22 @@ function DriverFields({ initial = 6, argument }: { initial?: number; argument?: 
           ))}
         </select>
       </label>
-      <label>
-        {type === 6
-          ? 'Пин MPU · минус для инверсии'
-          : type === 3
-            ? 'Пин PWM или массив пинов'
-            : 'Аргумент драйвера · JSON'}
-        <textarea
-          key={type}
-          rows={type === 6 ? 1 : 3}
-          name="arg"
-          required
-          defaultValue={initial === type ? argument : undefined}
-          placeholder={examples[type]}
-        />
-      </label>
+      <DriverArgument key={type} type={type} initial={initial === type ? argument : undefined} />
       <small>Пример: {examples[type] || 'см. описание драйвера'}</small>
     </>
   )
 }
-function InputFields({ initial = 0, emit = '' }: { initial?: number; emit?: string }) {
+function InputFields({
+  initial = 0,
+  emit = '',
+  adding = false,
+  pins,
+}: {
+  initial?: number
+  emit?: string
+  adding?: boolean
+  pins?: number[]
+}) {
   const [type, setType] = useState(initial)
   return (
     <>
@@ -129,11 +283,18 @@ function InputFields({ initial = 0, emit = '' }: { initial?: number; emit?: stri
           ))}
         </select>
       </label>
-      {type === 32 && initial !== 32 && (
-        <label>
-          Пины A и B энкодера
-          <input name="ab" pattern="[0-9]+,[0-9]+" placeholder="4,5" required />
-        </label>
+      {adding && (
+        <PinField
+          name="pin"
+          label={virtualInput(type) ? 'Номер входа' : 'Пин MPU'}
+          virtual={virtualInput(type)}
+        />
+      )}
+      {type === 32 && (
+        <>
+          <PinField name="a" label="Энкодер A" initial={pins?.[1]} />
+          <PinField name="b" label="Энкодер B" initial={pins?.[2]} />
+        </>
       )}
       <label>
         Публикация emit
@@ -143,13 +304,19 @@ function InputFields({ initial = 0, emit = '' }: { initial?: number; emit?: stri
   )
 }
 function encoder(data: FormData, pin: number) {
-  const pair = String(data.get('ab')).split(',').map(Number)
-  if (pair.some((n) => n < 1 || n > 255) || new Set([pin, ...pair]).size !== 3)
+  const pair = [Number(data.get('a')), Number(data.get('b'))]
+  if (
+    [pin, ...pair].some((n) => !Number.isInteger(n) || n < 1 || n > 255) ||
+    new Set([pin, ...pair]).size !== 3
+  )
     throw Error('Проверьте пины энкодера')
   return [pin, ...pair]
 }
 const same = (a: DocumentState, b: DocumentState) =>
-  a.text === b.text && a.board === b.board && JSON.stringify(a.layout) === JSON.stringify(b.layout)
+  a.text === b.text &&
+  a.board === b.board &&
+  JSON.stringify(a.layout) === JSON.stringify(b.layout) &&
+  JSON.stringify(a.annotations) === JSON.stringify(b.annotations)
 
 function Command({ value = 'TOGGLE' }: { value?: string }) {
   const [cmd, setCmd] = useState(commands.includes(value) ? value : '')
@@ -214,16 +381,16 @@ export default function Editor({
   const [selection, setSelection] = useState<{ anchor: number; head: number }>()
   const editor = useRef<ReactCodeMirrorRef>(null)
   const current = history[index]
-  const { text, layout, board: profile } = current
+  const { text, layout, annotations, board: profile } = current
   const dirty = !same(current, stateOf(project))
   const board = useMemo(() => boardOf(boards, profile), [boards, profile])
   const parsed = useMemo(() => {
     try {
-      return { graph: projectGraph(text, board, project.hardware), problem: '' }
+      return { graph: projectGraph(text, board, project.hardware, annotations), problem: '' }
     } catch (e) {
       return { graph: null, problem: (e as Error).message }
     }
-  }, [text, board, project.hardware])
+  }, [text, board, project.hardware, annotations])
   const lastGood = useRef(parsed.graph)
   useEffect(() => {
     if (parsed.graph) lastGood.current = parsed.graph
@@ -429,7 +596,10 @@ export default function Editor({
     )
   const targets = graph.vertices.filter((v) => v.kind === 'relay' || v.kind === 'item')
   const spec = vertex ? at(graph.doc, vertex.path) : undefined
-  const titleOf = (id: string) => graph.vertices.find((v) => v.id === id)?.title || id
+  const titleOf = (id: string) => {
+    const v = graph.vertices.find((v) => v.id === id)
+    return v ? heading(v) : id
+  }
   const interval =
     vertex?.kind === 'branch' && isObject(spec) && Array.isArray(spec.map) && spec.map.length === 2
       ? spec.map
@@ -454,12 +624,7 @@ export default function Editor({
     )
       return
     const [name, pin, type] = row
-    if (
-      graph!.occupied.has(pin) ||
-      board.reserved.includes(pin) ||
-      hw.protected?.includes(pin) ||
-      hw.cs === pin
-    ) {
+    if (graph!.occupied.has(pin) || board.reserved.includes(pin) || hw.cs === pin) {
       setError(`MPU ${pin} занят`)
       return
     }
@@ -491,10 +656,22 @@ export default function Editor({
       setError((e as Error).message)
     }
   }
-  const pins =
-    board?.pins.filter(
-      (p) => p[1] != null && (panel === 'input' ? p[2].startsWith('opto') : p[2].startsWith('power')),
-    ) || []
+  const numbers =
+    board?.evidence === 'published'
+      ? board.pins.flatMap(([, pin, type]) => (pin != null && !['ref', 'bus'].includes(type) ? [pin] : []))
+      : Array.from({ length: hw.mpu === 'due' ? 78 : hw.mpu === 'mega2560' ? 69 : 255 }, (_, i) => i + 1)
+  const pins = [...new Set(numbers)].map((pin) => {
+    const owner = graph.occupied.get(pin)
+    const reserved = board?.reserved.includes(pin) || hw.cs === pin
+    const label = [
+      pinName(board?.evidence === 'published' ? board : undefined, pin),
+      reserved ? 'резерв' : owner ? `занят: ${heading(owner)}` : '',
+      hw.protected?.includes(pin) ? 'подпись' : '',
+    ]
+      .filter(Boolean)
+      .join(' · ')
+    return { pin, label, unavailable: reserved || (!!owner && (panel !== 'inspect' || owner !== vertex)) }
+  })
   function add(e: FormEvent<HTMLFormElement>) {
     e.preventDefault()
     const data = new FormData(e.currentTarget)
@@ -521,10 +698,7 @@ export default function Editor({
     if (
       input &&
       !virtualInput(Number(data.get('type'))) &&
-      (graph!.occupied.has(pin) ||
-        board?.reserved.includes(pin) ||
-        hw.protected?.includes(pin) ||
-        pin === hw.cs)
+      (graph!.occupied.has(pin) || board?.reserved.includes(pin) || pin === hw.cs)
     ) {
       setError(`Пин ${pin} занят или зарезервирован`)
       return
@@ -544,7 +718,7 @@ export default function Editor({
       const emit = String(data.get('emit') || '')
       const value = input
         ? {
-            ...(data.has('ab') ? { '#': encoder(data, pin) } : array ? { '#': pin } : {}),
+            ...(data.has('a') ? { '#': encoder(data, pin) } : array ? { '#': pin } : {}),
             T: Number(data.get('type')),
             ...(emit ? { emit } : {}),
           }
@@ -580,9 +754,21 @@ export default function Editor({
     })
   }
   function deleteNode() {
-    if (!vertex || !window.confirm(`Удалить узел «${vertex.title}» со всеми его полями?`)) return
-    operate(() => patch(text, vertex.path, undefined))
-    choose()
+    if (!vertex || !window.confirm(`Удалить узел «${heading(vertex)}» со всеми его полями?`)) return
+    try {
+      const updated = patch(text, vertex.path, undefined)
+      projectGraph(updated, board, hw)
+      const shift =
+        (vertex.kind === 'branch' || vertex.kind === 'sensor') && typeof vertex.path.at(-1) === 'number'
+      change({
+        text: updated,
+        annotations: remapNode(annotations, vertex.id, undefined, shift),
+        layout: remapNode(layout, vertex.id, undefined, shift),
+      })
+      choose()
+    } catch (e) {
+      setError((e as Error).message)
+    }
   }
   function actionForm(w: Wire) {
     if (w.role === 'branch')
@@ -630,7 +816,7 @@ export default function Editor({
             )}
             {targets.map((t) => (
               <option key={t.id} value={t.title}>
-                {t.title}
+                {nodeLabel(t, board)}
               </option>
             ))}
           </select>
@@ -781,7 +967,7 @@ export default function Editor({
           <option value="">Найти узел · {graph.vertices.length}</option>
           {graph.vertices.map((v) => (
             <option key={v.id} value={v.id}>
-              {v.title}
+              {nodeLabel(v, board)}
             </option>
           ))}
         </select>
@@ -826,7 +1012,7 @@ export default function Editor({
           )}
         </div>
         <aside>
-          <fieldset disabled={locked && panel !== 'versions'}>
+          <Inspector pins={pins} disabled={locked && panel !== 'versions'}>
             {panel === 'input' || panel === 'relay' ? (
               <>
                 <form key={panel} onSubmit={add}>
@@ -848,27 +1034,7 @@ export default function Editor({
                   )}
                   {panel === 'input' && (
                     <>
-                      <InputFields />
-                      <label>
-                        Пин или номер входа
-                        <input
-                          required
-                          name="pin"
-                          type="number"
-                          min={0}
-                          max={255}
-                          list="pin-options"
-                          placeholder="42"
-                        />
-                      </label>
-                      <datalist id="pin-options">
-                        {board?.evidence === 'published' &&
-                          pins.map((p) => (
-                            <option key={p[0]} value={p[1]!}>
-                              {p[0]} · {p[3]}
-                            </option>
-                          ))}
-                      </datalist>
+                      <InputFields adding />
                     </>
                   )}
                   <button>Добавить</button>
@@ -913,14 +1079,13 @@ export default function Editor({
                   </p>
                 )}
                 {board?.pins.map(([name, pin, type, x, contact, returns, alias], index) => {
-                  const v = graph.vertices.find((v) => pin != null && graph.occupied.get(pin) === v.title)
+                  const v = pin != null ? graph.occupied.get(pin) : undefined
                   const available =
                     !v &&
                     board.evidence === 'published' &&
                     pin != null &&
                     !['ref', 'bus'].includes(type) &&
                     !board.reserved.includes(pin) &&
-                    !hw.protected?.includes(pin) &&
                     hw.cs !== pin
                   return (
                     <button
@@ -936,15 +1101,16 @@ export default function Editor({
                       onClick={() => (v ? choose(v.id, true) : drop(index))}
                     >
                       <strong>
-                        {name} · {x}
+                        {name}
+                        {pin != null ? ` (${pin})` : ''} · {x}
                         {contact != null ? ':' + contact : ''}
                         {alias && ` / ${alias}`}
-                        {pin != null ? ` · ${pin}` : ''}
                       </strong>
                       <small>
                         {boards.types[type]}
                         {returns.length ? ` · пара ${returns.join(', ')}` : ''}
-                        {v && ` · ${v.title}`}
+                        {pin != null && hw.protected?.includes(pin) && ' · требуется подпись'}
+                        {v && ` · ${heading(v)}`}
                       </small>
                     </button>
                   )
@@ -1016,11 +1182,33 @@ export default function Editor({
               actionForm(wire)
             ) : vertex ? (
               <>
-                <h3>{vertex.title}</h3>
+                <h3>{heading(vertex)}</h3>
                 <p>
                   {vertex.description}
-                  {vertex.pin != null && ` · ${pinName(board, vertex.pin)}`}
+                  {vertex.kind !== 'input' && vertex.pin != null && ` · ${pinName(board, vertex.pin)}`}
                 </p>
+                {!!vertex.signedPins?.length && (
+                  <p className="warn">
+                    MPU {vertex.signedPins.join(', ')}: защищён. Для управления нужна подпись команды.
+                  </p>
+                )}
+                {vertex.kind !== 'missing' && (
+                  <label>
+                    Аннотация узла
+                    <input
+                      value={annotations[vertex.id] ?? ''}
+                      maxLength={120}
+                      placeholder="Выкл. Гостиная"
+                      onChange={(e) => {
+                        const notes = { ...annotations }
+                        if (e.target.value) notes[vertex.id] = e.target.value
+                        else delete notes[vertex.id]
+                        change({ annotations: notes })
+                      }}
+                    />
+                    <small>Только в проекте Studio</small>
+                  </label>
+                )}
                 {vertex.kind === 'input' &&
                   isObject(spec) &&
                   spec.act === undefined &&
@@ -1055,7 +1243,7 @@ export default function Editor({
                       const [lo, hi] = range
                       return (
                         <button key={key.id} className="pin-row" onClick={() => choose(key.id, true)}>
-                          {lo}…{hi}
+                          {lo}…{hi} {key.annotation}
                           <span>
                             <i
                               style={{
@@ -1071,15 +1259,20 @@ export default function Editor({
                 )}
                 {vertex.kind === 'input' && isObject(spec) && (
                   <form
-                    key={vertex.id + JSON.stringify([spec.T, spec.emit])}
+                    key={vertex.id + JSON.stringify([spec.T, spec.emit, spec['#']])}
                     onSubmit={(e) => {
                       e.preventDefault()
                       const data = new FormData(e.currentTarget)
                       operate(() => {
                         const emit = String(data.get('emit') || '')
                         let updated = patch(text, [...vertex.path, 'T'], Number(data.get('type')))
-                        if (data.has('ab'))
-                          updated = patch(updated, [...vertex.path, '#'], encoder(data, vertex.pin!))
+                        if (data.has('a')) {
+                          const pins = encoder(data, vertex.pin!)
+                          if (Array.isArray(spec['#'])) {
+                            for (const i of [1, 2])
+                              updated = patch(updated, [...vertex.path, '#', i], pins[i])
+                          } else updated = patch(updated, [...vertex.path, '#'], pins)
+                        }
                         if (emit || typeof spec.emit === 'string')
                           updated = patch(updated, [...vertex.path, 'emit'], emit || undefined)
                         return updated
@@ -1087,6 +1280,7 @@ export default function Editor({
                     }}
                   >
                     <InputFields
+                      pins={vertex.pins}
                       initial={Number(spec.T ?? 0)}
                       emit={typeof spec.emit === 'string' ? spec.emit : ''}
                     />
@@ -1100,36 +1294,41 @@ export default function Editor({
                       e.preventDefault()
                       const pin = Number(new FormData(e.currentTarget).get('pin'))
                       if (pin === vertex.pin) return
-                      if (graph.occupied.has(pin)) {
-                        setError(`MPU ${pin} занят`)
+                      if (
+                        vertex.pins?.length !== 0 &&
+                        (graph.occupied.has(pin) || board?.reserved.includes(pin) || hw.cs === pin)
+                      ) {
+                        setError(`MPU ${pin} занят или зарезервирован`)
                         return
                       }
                       try {
                         const next = changeInputPin(text, vertex, pin)
-                        const nextId = `in:${pin}:0`,
-                          newLayout = { ...layout }
-                        if (layout[vertex.id]) {
-                          newLayout[nextId] = layout[vertex.id]
-                          delete newLayout[vertex.id]
-                        }
-                        change({ text: next, layout: newLayout })
+                        const nextId = projectGraph(next).vertices.find(
+                          (v) =>
+                            v.kind === 'input' &&
+                            v.pin === pin &&
+                            (typeof vertex.path[1] === 'number' || (isObject(spec) && '#' in spec)
+                              ? v.path[1] === vertex.path[1]
+                              : v.path[1] === String(pin)),
+                        )?.id
+                        if (!nextId) throw Error('Не удалось изменить пин')
+                        change({
+                          text: next,
+                          layout: remapNode(layout, vertex.id, nextId),
+                          annotations: remapNode(annotations, vertex.id, nextId),
+                        })
                         setSelected(nextId)
                       } catch (e) {
                         setError((e as Error).message)
                       }
                     }}
                   >
-                    <label>
-                      Пин MPU
-                      <input
-                        name="pin"
-                        type="number"
-                        min={1}
-                        max={255}
-                        required
-                        defaultValue={vertex.pin}
-                      />
-                    </label>
+                    <PinField
+                      name="pin"
+                      initial={vertex.pin}
+                      label={vertex.pins?.length === 0 ? 'Номер входа' : 'Пин MPU'}
+                      virtual={vertex.pins?.length === 0}
+                    />
                     <button className="secondary">Изменить пин</button>
                   </form>
                 )}
@@ -1204,7 +1403,7 @@ export default function Editor({
                       <select name="target" required>
                         {targets.map((t) => (
                           <option key={t.id} value={t.id}>
-                            {t.title}
+                            {nodeLabel(t, board)}
                           </option>
                         ))}
                       </select>
@@ -1283,7 +1482,7 @@ export default function Editor({
                 ))}
               </>
             )}
-          </fieldset>
+          </Inspector>
           {graph.issues.map((v, i) => (
             <p className="warn" key={i}>
               {v}

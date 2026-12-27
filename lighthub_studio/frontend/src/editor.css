@@ -90,7 +90,7 @@
 }
 .palette select {
   width: auto;
-  max-width: 200px;
+  max-width: min(390px, 42vw);
   min-width: 148px;
   margin: 0 0 0 auto;
   padding: 7px 10px;
@@ -266,12 +266,22 @@
   border-radius: 10px;
 }
 .block-heading strong {
-  display: block;
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
   max-width: 135px;
-  white-space: nowrap;
+  overflow-wrap: anywhere;
   overflow: hidden;
   text-overflow: ellipsis;
   font-size: 15px;
+}
+.signed-pin {
+  display: block;
+  color: #945407;
+}
+.workspace aside .pin-choice {
+  margin-top: 5px;
+  width: 100%;
 }
 .block-heading small {
   font-size: 12px;

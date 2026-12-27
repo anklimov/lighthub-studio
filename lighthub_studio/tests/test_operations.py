@@ -187,6 +187,7 @@ def test_manage_controller_via_ingress(tmp_path, monkeypatch):
         "active": 1,
         "busy": 0,
         "max": 65534,
+        "build": {"protected": [24]},
         "stored": "present",
         "etag": "initial",
         "saved_etag": "initial",

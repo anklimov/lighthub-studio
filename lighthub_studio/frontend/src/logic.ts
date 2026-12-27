@@ -45,6 +45,8 @@ export type Vertex = {
   id: string
   path: Path
   title: string
+  annotation?: string
+  signedPins?: number[]
   kind: 'input' | 'relay' | 'item' | 'missing' | 'sensor' | 'branch'
   pin?: number
   pins?: number[]
@@ -94,9 +96,37 @@ export function boardOf(boards: Boards, id: string | null): Board | undefined {
   const base = p.based_on ? boards.profiles[p.based_on] : p
   return { ...base, ...p, pins: [...base.groups, ...(p.add_groups || [])].flatMap((g) => boards.groups[g]) }
 }
-export function pinName(board: Board | undefined, pin: number) {
-  const p = board?.pins.find((row) => row[1] === Math.abs(pin))
-  return p ? `${p[0]} · ${p[3]}${p[4] != null ? ':' + p[4] : ''} · ${pin}` : `MPU ${pin}`
+export function pinName(board: Board | undefined, pin: number, fallback = 'MPU') {
+  const p = board?.pins.find((row) => row[1] === Math.abs(pin) && !['ref', 'bus'].includes(row[2]))
+  return p ? `${p[0]} (${pin})` : `${fallback} ${pin}`
+}
+export function heading(v: Vertex) {
+  return v.annotation ? `${v.title} ${v.annotation}` : v.title
+}
+export function nodeLabel(v: Vertex, board?: Board) {
+  const pins = v.kind === 'input' ? v.pins?.slice(1) : v.pins
+  return [
+    heading(v),
+    pins?.map((n) => pinName(board, n)).join(', '),
+    v.description,
+    v.emits?.[0],
+    v.signedPins?.length ? 'подпись' : null,
+  ]
+    .filter(Boolean)
+    .join(' · ')
+}
+export function remapNode<T>(values: Record<string, T>, id: string, next?: string, shiftArray = false) {
+  const result: Record<string, T> = {}
+  const prefix = id.slice(0, id.lastIndexOf(':') + 1)
+  const index = Number(id.slice(prefix.length))
+  for (const [key, value] of Object.entries(values)) {
+    if (key === id || (id.startsWith('in:') && !id.includes(':act:') && key.startsWith(id + ':act:'))) {
+      if (next) result[next + key.slice(id.length)] = value
+    } else if (shiftArray && key.startsWith(prefix) && Number(key.slice(prefix.length)) > index) {
+      result[prefix + (Number(key.slice(prefix.length)) - 1)] = value
+    } else result[key] = value
+  }
+  return result
 }
 export const isObject = (v: unknown): v is Obj => v !== null && typeof v === 'object' && !Array.isArray(v)
 export const at = (doc: unknown, path: Path): unknown =>
@@ -326,7 +356,12 @@ function dependencies(doc: Obj, vertices: Vertex[], wires: Wire[]) {
   }
 }
 
-export const nodeHeight = (v: Vertex) => 126 + v.events.length * 29 + (v.emits?.length ? 24 : 0)
+export const nodeHeight = (v: Vertex) =>
+  126 +
+  v.events.length * 29 +
+  (v.emits?.length ? 24 : 0) +
+  (heading(v).length > 14 ? 44 : 0) +
+  (v.signedPins?.length ? 20 : 0)
 function arrange(vertices: Vertex[], wires: Wire[]) {
   const depth = new Map<string, number>()
   const outgoing = new Map<string, string[]>()
@@ -375,7 +410,12 @@ function checkTree(node: Ast) {
     checkTree(child)
   }
 }
-export function projectGraph(text: string, board?: Board, hardware: Hardware = {}) {
+export function projectGraph(
+  text: string,
+  board?: Board,
+  hardware: Hardware = {},
+  annotations: Record<string, string> = {},
+) {
   const errors: ParseError[] = []
   const tree = parseTree(text, errors, { disallowComments: true, allowTrailingComma: false })
   if (!tree || errors.length) {
@@ -446,7 +486,7 @@ export function projectGraph(text: string, board?: Board, hardware: Hardware = {
               ([4, 6].includes(type) && ['temp', 'hum'].includes(e)),
           )
         : []
-    const title = pin == null ? `Вход ${key}` : `Вход ${pin}`
+    const title = pin == null || virtualInput(type) ? `Вход ${pin ?? key}` : pinName(board, pin, 'Вход')
     const analog = [64, 66].includes(type)
     const branches = children(data.act).filter(
       ([, entry]) => !analog || (isObject(entry) && Array.isArray(entry.map) && entry.map.length === 2),
@@ -480,7 +520,7 @@ export function projectGraph(text: string, board?: Board, hardware: Hardware = {
       vertices.push({
         id: target,
         path: p,
-        title: `${pin ?? key} · ${label}`,
+        title: `${title} · ${label}`,
         kind: 'branch',
         description: map ? 'Клавиша · диапазон ADC' : 'Действие входа',
         events: branchEvents,
@@ -553,17 +593,19 @@ export function projectGraph(text: string, board?: Board, hardware: Hardware = {
     issues.push(`Не найден канал «${key}»`)
     ids.add(target)
   }
-  arrange(vertices, wires)
-  const occupied = new Map<number, string>()
+  const occupied = new Map<number, Vertex>()
   for (const v of vertices) {
+    v.annotation = annotations[v.id]?.trim()
     for (const pin of v.pins ?? (v.pin == null ? [] : [v.pin])) {
       const n = Math.abs(pin)
-      if (occupied.has(n)) issues.push(`MPU ${n}: ${occupied.get(n)} и ${v.title}`)
-      if (board?.reserved.includes(n) || hardware.protected?.includes(n) || n === hardware.cs)
-        issues.push(`MPU ${n}: зарезервирован`)
-      occupied.set(n, v.title)
+      const owner = occupied.get(n)
+      if (owner) issues.push(`MPU ${n}: ${heading(owner)} и ${heading(v)}`)
+      if (board?.reserved.includes(n) || n === hardware.cs) issues.push(`MPU ${n}: зарезервирован`)
+      if (hardware.protected?.includes(n)) (v.signedPins ??= []).push(n)
+      occupied.set(n, v)
     }
   }
+  arrange(vertices, wires)
   return { doc, vertices, wires, issues, occupied }
 }
 export type Graph = ReturnType<typeof projectGraph>

@@ -2,6 +2,7 @@
 
 import json
 import os
+from typing import Annotated
 from uuid import uuid4
 
 from cryptography.exceptions import InvalidTag
@@ -16,6 +17,7 @@ from .projects import BOARDS, check_logic
 
 HEADER = b"LHBAK\x01"
 LIMIT = 8 * 1024 * 1024
+Annotations = Annotated[dict[str, Annotated[str, Field(max_length=120)]], Field(max_length=4096)]
 
 
 class Point(BaseModel):
@@ -27,6 +29,7 @@ class Version(BaseModel):
     model_config = ConfigDict(extra="forbid")
     text: str = Field(max_length=524288)
     layout: dict[str, Point] = Field(max_length=4096)
+    annotations: Annotations = Field(default_factory=dict)
     board: str | None
     revision: int = Field(ge=1)
     approved: bool
@@ -83,6 +86,7 @@ def export_history(projects, pid, expected):
             "approved": bool(meta["approved"]),
             "text": text,
             "layout": data["layout"],
+            "annotations": data.get("annotations", {}),
             "board": data["board"],
         }
         total += len(json.dumps(version, ensure_ascii=False).encode())
@@ -129,5 +133,6 @@ def import_history(projects, archive, name, device, expected):
                 False,
                 vault,
                 "backup",
+                version.annotations,
             )
     return projects.read(pid)

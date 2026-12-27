@@ -7,7 +7,7 @@ from pathlib import Path
 from typing import Annotated, Literal
 
 from cryptography.exceptions import InvalidTag
-from fastapi import FastAPI, Request
+from fastapi import FastAPI, Query, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
@@ -27,7 +27,14 @@ from lighthub_core.maintenance import maintain, portal
 from lighthub_core.network import Network
 from lighthub_core.projects import BOARDS, Projects
 from lighthub_core.store import Store
-from lighthub_core.transfer import Point, export_history, import_history, pack, unpack
+from lighthub_core.transfer import (
+    Annotations,
+    Point,
+    export_history,
+    import_history,
+    pack,
+    unpack,
+)
 from pydantic import BaseModel, ConfigDict, Field, SecretStr, StringConstraints
 
 from .homeassistant import HomeAssistant
@@ -149,6 +156,7 @@ class Draft(BaseModel):
     revision: int = Field(ge=1)
     text: str = Field(max_length=524288)
     layout: dict[str, Point] = Field(max_length=4096)
+    annotations: Annotations | None = None
     board: str | None = None
     approve: bool = False
 
@@ -238,7 +246,7 @@ def create_app(path, options, dev=False):
     async def lifespan(app):
         await logs.start(options)
         task = asyncio.create_task(broker.run())
-        writer = asyncio.create_task(logs.writer()) if logs.persist else None
+        writer = asyncio.create_task(logs.writer())
         try:
             yield
         finally:
@@ -247,9 +255,9 @@ def create_app(path, options, dev=False):
             task.cancel()
             with suppress(asyncio.CancelledError):
                 await task
-            if writer:
-                logs.stop.set()
-                await writer
+            logs.stop.set()
+            logs.wake.set()
+            await writer
             store.db.close()
 
     app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
@@ -421,6 +429,7 @@ def create_app(path, options, dev=False):
             data.board,
             data.approve,
             data.base,
+            data.annotations,
         )
 
     @app.get("/api/v1/discovery")
@@ -531,12 +540,20 @@ def create_app(path, options, dev=False):
         device: str | None = None,
         q: Annotated[str, StringConstraints(max_length=128)] = "",
         source: Literal["UDP", "MQTT", ""] = "",
-        until: int | None = None,
-        before: int | None = None,
+        until: int | None = Query(None, ge=0, le=2**63 - 1),
+        before: int | None = Query(None, ge=0, le=2**63 - 1),
+        start: int = Query(0, ge=0, le=2**63 - 1),
+        levels: str = Query("", pattern=r"^[0-7x]{0,9}$"),
+        archive: bool = False,
     ):
         if device:
             store.get(device)
-        return logs.view(device, q, source, until, before)
+        if archive:
+            async with logs.archive_lock:
+                return await asyncio.to_thread(
+                    logs.view, device, q, source, until, before, levels, True, start
+                )
+        return logs.view(device, q, source, until, before, levels)
 
     @app.post("/api/v1/devices/{device}/operate")
     async def operate(device: str, data: Operation):

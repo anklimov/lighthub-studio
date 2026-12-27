@@ -332,32 +332,74 @@ export async function encodeImage(file: File) {
   return encodeFile(file)
 }
 
+const priorities = ['EMERG', 'ALERT', 'CRIT', 'ERROR', 'WARN', 'NOTICE', 'INFO', 'DEBUG']
+function LogMessage({ value, source }: { value: string; source: string }) {
+  const body = source === 'UDP' ? value.replace(/^<\d{1,3}>\S+ \S+\[0\]:\s*/, '') : value
+  return (
+    <>
+      {body.split(/(\b(?:[A-Z][A-Z0-9_-]{1,14}|Modbus|Syslog|1-Wire):)/g).map((part, i) =>
+        i % 2 ? (
+          <b className="log-key" data-key={part.toUpperCase()} key={i}>
+            {part}
+          </b>
+        ) : (
+          part
+        ),
+      )}
+    </>
+  )
+}
+
 export function Journal({ device, devices }: { device?: Device; devices: Device[] }) {
   const [log, setLog] = useState<{
     state: string
     port: number
     limit: number
     persist: boolean
+    days: number
+    archive_limit: number
+    dropped: number
     storage_error: boolean
     filtered: number
     unknown: number
     rotated: number
     cursor: number
     more: boolean
-    entries: { seq: number; name: string; source: string; topic: string; value: string; time: string }[]
+    entries: {
+      seq: number
+      name: string
+      source: string
+      topic: string
+      value: string
+      time: string
+      severity: number | null
+    }[]
   }>()
   const [selected, setSelected] = useState(device?.id || '')
   const [words, setWords] = useState('')
   const [source, setSource] = useState('')
+  const [levels, setLevels] = useState('')
+  const [archive, setArchive] = useState(false)
+  const [from, setFrom] = useState('')
+  const [to, setTo] = useState('')
   const [until, setUntil] = useState<number>()
   const [pages, setPages] = useState<number[]>([])
-  const live = until === undefined
+  const live = !archive && until === undefined
   const current = devices.find((d) => d.id === selected)
   const [error, setError] = useState('')
   useEffect(() => {
     let active = true
-    const query = new URLSearchParams({ device: selected, q: words, source })
-    if (until !== undefined) query.set('until', String(until))
+    if (archive) setLog(undefined)
+    const query = new URLSearchParams({ device: selected, q: words, source, levels })
+    if (archive) {
+      query.set('archive', 'true')
+      if (from) query.set('start', String(new Date(from + 'T00:00:00').getTime() * 1000))
+      if (to) {
+        const end = new Date(to + 'T00:00:00')
+        end.setDate(end.getDate() + 1)
+        query.set('until', String(end.getTime() * 1000 - 1))
+      }
+    } else if (until !== undefined) query.set('until', String(until))
     if (pages.length) query.set('before', String(pages[pages.length - 1]))
     async function update() {
       try {
@@ -371,12 +413,12 @@ export function Journal({ device, devices }: { device?: Device; devices: Device[
       }
       if (active && live) timer = window.setTimeout(update, 2000)
     }
-    let timer = window.setTimeout(update, 150)
+    let timer = window.setTimeout(update, archive ? 350 : 150)
     return () => {
       active = false
       window.clearTimeout(timer)
     }
-  }, [selected, words, source, until, pages, live])
+  }, [selected, words, source, levels, archive, from, to, until, pages, live])
   return (
     <>
       <div className="journal-filters">
@@ -412,6 +454,27 @@ export function Journal({ device, devices }: { device?: Device; devices: Device[
           </select>
         </label>
         <label>
+          Важность
+          <select
+            value={levels}
+            onChange={(e) => {
+              setLevels(e.target.value)
+              setPages([])
+            }}
+          >
+            <option value="">Все уровни</option>
+            <option value="0123">Ошибки и выше</option>
+            <option value="01234">WARN и выше</option>
+            <option value="0123456">INFO и выше</option>
+            {priorities.map((p, i) => (
+              <option key={p} value={i}>
+                {i} · {p}
+              </option>
+            ))}
+            <option value="x">Без уровня</option>
+          </select>
+        </label>
+        <label>
           Поиск
           <input
             type="search"
@@ -432,23 +495,75 @@ export function Journal({ device, devices }: { device?: Device; devices: Device[
         <label className="check">
           <input
             type="checkbox"
-            checked={live}
-            disabled={!log}
+            checked={archive}
             onChange={(e) => {
-              setUntil(e.target.checked ? undefined : log?.cursor)
+              setArchive(e.target.checked)
               setPages([])
+              setUntil(undefined)
+              setLog(undefined)
             }}
           />
-          Живой журнал
+          Архив
         </label>
-        <small>
-          {log?.state || '…'} · {live ? 'обновление 2 с' : 'пауза просмотра'}
-        </small>
+        {!archive && (
+          <>
+            <label className="check">
+              <input
+                type="checkbox"
+                checked={live}
+                disabled={!log}
+                onChange={(e) => {
+                  setUntil(e.target.checked ? undefined : log?.cursor)
+                  setPages([])
+                }}
+              />
+              Живой журнал
+            </label>
+            <small>
+              {log?.state || '…'} · {live ? 'обновление 2 с' : 'пауза просмотра'}
+            </small>
+          </>
+        )}
+        {archive && (
+          <>
+            <label>
+              С
+              <input
+                type="date"
+                min="1970-01-01"
+                max={to || undefined}
+                value={from}
+                onChange={(e) => {
+                  setFrom(e.target.value)
+                  setPages([])
+                }}
+              />
+            </label>
+            <label>
+              По
+              <input
+                type="date"
+                min={from || '1970-01-01'}
+                value={to}
+                onChange={(e) => {
+                  setTo(e.target.value)
+                  setPages([])
+                }}
+              />
+            </label>
+            <button type="button" className="secondary" onClick={() => setPages([])}>
+              Обновить
+            </button>
+          </>
+        )}
       </div>
       {log && (
         <small>
-          До {log.limit} на плату · {log.persist ? 'зашифровано на диске' : 'в памяти'} · за сеанс:
-          вытеснено {log.rotated}, скрыто {log.filtered}, неизвестных UDP {log.unknown}
+          {archive
+            ? `До ${log.days} дн. и ${log.archive_limit} событий на плату · даты по местному времени`
+            : `В памяти до ${log.limit} на плату · за сеанс: вытеснено ${log.rotated}, скрыто ${log.filtered}, неизвестных UDP ${log.unknown}`}
+          {' · '}
+          {log.persist ? 'архив шифруется каждые 5 с' : 'запись в архив выключена'}
         </small>
       )}
       {current && (
@@ -465,14 +580,19 @@ export function Journal({ device, devices }: { device?: Device; devices: Device[
       {log?.storage_error && (
         <p className="error">Ошибка хранения журнала. Проверьте диск и ключ Studio.</p>
       )}
+      {!!log?.dropped && <p className="error">Переполнение очереди архива: {log.dropped}</p>}
       {error && <p className="error">{error}</p>}
-      <div className="journal" key={`${selected}:${source}:${words}:${pages.length}`}>
+      <div
+        className="journal"
+        key={`${selected}:${source}:${words}:${levels}:${archive}:${from}:${to}:${pages.length}`}
+      >
         {log?.entries.map((e) => (
-          <div key={e.seq}>
+          <div key={e.seq} data-level={e.severity ?? 'none'}>
             <small>
-              {date(e.time)} · {e.name} · {e.source} · {e.topic}
+              <b className="severity">{e.severity == null ? '—' : priorities[e.severity]}</b> {date(e.time)}{' '}
+              · {e.name} · {e.source} · {e.topic}
             </small>
-            {e.value}
+            <LogMessage source={e.source} value={e.value} />
           </div>
         ))}
         {!log?.entries.length && <p>{!log ? 'Загрузка…' : 'Нет событий по выбранным условиям'}</p>}

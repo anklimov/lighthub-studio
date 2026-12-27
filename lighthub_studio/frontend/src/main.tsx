@@ -39,7 +39,8 @@ import {
   type Snapshot,
 } from './api'
 import './style.css'
-import { ProjectPage, PasteJSON, type Summary } from './projects'
+import { ProjectPage, PasteJSON, type Summary, type Project } from './projects'
+import type { Boards } from './logic'
 import {
   actions,
   Credentials,
@@ -66,7 +67,7 @@ type Modal =
       project?: Summary
       offer?: { default: boolean; mqtt: boolean; auth: object; project?: string; message: string }
     }
-  | { kind: 'publish'; device: Device; channel?: string }
+  | { kind: 'publish'; device: Device; channel?: string; labels: Record<string, string> }
   | { kind: 'remove'; device: Device; pub: Publication }
 
 const mqttLabel = { missing: 'Не настроен', offline: 'Нет связи', online: 'Подключён' }
@@ -387,7 +388,7 @@ function Dialog({
     body = (
       <>
         <dl>
-          <dt>Studio 0.6.0</dt>
+          <dt>Studio 0.7.0</dt>
           <dd>{ctx?.dev ? 'Локальный запуск' : 'HA Ingress'}</dd>
           <dt>Интерфейс</dt>
           <dd>{ctx?.interfaces.join(', ') || 'не найден'}</dd>
@@ -424,8 +425,7 @@ function Dialog({
           <select name="key" value={channel} onChange={(e) => setChannel(e.target.value)}>
             {device.channels.map((r) => (
               <option key={r.key} value={r.key}>
-                {r.key} · тип {r.type}
-                {r.pin != null ? ` · MPU ${r.pin}` : ''}
+                {modal.labels[r.key]}
               </option>
             ))}
           </select>
@@ -581,8 +581,26 @@ function App() {
     try {
       const device = await checkDevice(d.id)
       setDevices((current) => current.map((v) => (v.id === device.id ? device : v)))
-      if (kind === 'publish') setModal({ kind, device })
-      else if (kind === 'password') {
+      if (kind === 'publish') {
+        const { boardOf, drivers, pinName } = await import('./logic')
+        const [draft, boards] = project
+          ? await Promise.all([api<Project>(`projects/${project.id}`), api<Boards>('boards')])
+          : []
+        const board = boards && draft ? boardOf(boards, draft.board) : undefined
+        const labels = Object.fromEntries(
+          device.channels.map((r) => [
+            r.key,
+            [
+              [r.key, draft?.annotations['item:' + r.key]].filter(Boolean).join(' '),
+              drivers[r.type] || `тип ${r.type}`,
+              r.pin != null ? pinName(board, r.pin) : '',
+            ]
+              .filter(Boolean)
+              .join(' · '),
+          ]),
+        )
+        setModal({ kind, device, labels })
+      } else if (kind === 'password') {
         if (device.health?.state !== 'factory') {
           setNotice(device.health?.detail || 'Обновите карточку контроллера.')
           return
@@ -952,7 +970,7 @@ function App() {
                       )}
                     </div>
                     {d.channels.length ? (
-                      <button disabled={!!checking} onClick={() => active(d, 'publish')}>
+                      <button disabled={!!checking} onClick={() => active(d, 'publish', project)}>
                         <Home />
                         Опубликовать канал
                       </button>

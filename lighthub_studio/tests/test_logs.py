@@ -1,4 +1,5 @@
 import asyncio
+from time import time_ns
 from types import SimpleNamespace
 
 from lighthub_core.controller import Snapshot
@@ -8,7 +9,7 @@ from studio.logs import Logs
 
 def test_rotating_journal_isolated_filtered_and_restored(tmp_path):
     store = Store(tmp_path)
-    options = {"log_limit": 100, "log_persist": True}
+    options = {"log_limit": 100, "log_persist": True, "log_archive_limit": 100}
     first = ("192.0.2.1", 514)
     second = ("192.0.2.2", 514)
     for i, (ip, _) in enumerate((first, second)):
@@ -45,7 +46,47 @@ def test_rotating_journal_isolated_filtered_and_restored(tmp_path):
     store.forget_device(a)
     restored.reindex()
     assert len(restored.view()["entries"]) == 2
-    assert not Logs(store, {}).view()["entries"]
+    paused = Logs(store, {"log_persist": False})
+    assert not paused.view()["entries"]
+    assert len(paused.view(archive=True)["entries"]) == 2
+
+
+def test_archive_outlives_memory_and_filters_severity_and_dates(tmp_path, monkeypatch):
+    store = Store(tmp_path)
+    addr = ("192.0.2.1", 514)
+    device = store.save(
+        Snapshot({"mac": "AABBCCDDEEFF", "mpu": "due"}, None, None), "Room", addr[0], 80
+    )
+    options = {"log_limit": 100, "log_archive_limit": 600, "log_retention_days": 2}
+    log = Logs(store, options)
+    now = time_ns()
+    monkeypatch.setattr("studio.logs.time_ns", lambda: now)
+    log.datagram_received(b"<131>192.0.2.1 room[0]: MBUS: failed", addr)
+    start = log.cursor
+    log.datagram_received(b"<12>MQTT: delayed", addr)
+    log.datagram_received(b"<192>bad PRI", addr)
+    log.append(device, "MQTT", "door/state", "ON")
+    for i in range(540):
+        log.datagram_received(f"<7>DEBUG: {i}".encode(), addr)
+    assert not log.view(levels="01234")["entries"]
+    asyncio.run(log.flush())
+    reopened = Logs(store, options)
+    assert len(reopened.view()["entries"]) == 100
+    page = reopened.view(archive=True)
+    assert page["more"] and len(page["entries"]) == 150
+    assert (
+        reopened.view(archive=True, before=page["entries"][-1]["seq"])["entries"][0]["value"]
+        == "<7>DEBUG: 389"
+    )
+    assert [
+        e["severity"] for e in reopened.view(device, archive=True, levels="01234")["entries"]
+    ] == [4, 3]
+    assert reopened.view(archive=True, levels="3", q="room mbus")["entries"][0]["seq"] == start
+    assert not reopened.view(archive=True, levels="3", start=start + 1)["entries"]
+    assert len(reopened.view(archive=True, until=start)["entries"]) == 1
+    assert len(reopened.view(archive=True, levels="x")["entries"]) == 2
+    now += 3 * 86400 * 10**9
+    assert not Logs(store, options).view(archive=True)["entries"]
     assert store.db.execute("SELECT COUNT(*) FROM controller_log").fetchone()[0] == 0
 
 

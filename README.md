@@ -2,9 +2,9 @@
 
 [![Добавить репозиторий в Home Assistant](https://my.home-assistant.io/badges/supervisor_add_addon_repository.svg)](https://my.home-assistant.io/redirect/supervisor_add_addon_repository/?repository_url=https%3A%2F%2Fgithub.com%2Fanklimov%2Flighthub-studio)
 
-**[HA App 0.6.0 · установка и запуск](lighthub_studio/README.md)** · [Редактор, управление и MQTT](lighthub_studio/DOCS.md) · [Программа стенда](docs/controller.md)
+**[HA App 0.7.0 · установка и запуск](lighthub_studio/README.md)** · [Редактор, управление и MQTT](lighthub_studio/DOCS.md) · [Программа стенда](docs/controller.md)
 
-Studio обнаруживает LightHub, сохраняет снимки и версии проектов, редактирует конфигурацию на схеме и в JSON. В 0.6 доступны [общий журнал UDP и MQTT](lighthub_studio/DOCS.md#журнал-контроллеров), проверка уровней на плате и сравнение ревизий и контрольных сумм снимков. Есть запись и восстановление Flash, проверка доступа, перенос проектов через `.lhbak` и MQTT Discovery. Ниже — целевая концепция LH OVC 5.0 на основе ТЗ 4.0.
+Studio обнаруживает LightHub, сохраняет снимки и версии проектов, редактирует конфигурацию на схеме и в JSON. В 0.7 доступны аннотации узлов, выбор контактов по шаблону и [архив UDP и MQTT с фильтром важности](lighthub_studio/DOCS.md#журнал-контроллеров). Есть запись и восстановление Flash, проверка доступа, перенос проектов через `.lhbak` и MQTT Discovery. Ниже — целевая концепция LH OVC 5.0 на основе ТЗ 4.0.
 
 **Первый продукт — приложение Home Assistant OS.** Покупатель подключает LightHub к сети, открывает Studio в боковом меню HA и получает первый управляемый светильник. Если контроллер уже работает, его можно подключить к HA, не переписывая ни байта на устройстве. После потери настроек та же карточка предлагает восстановление.
 

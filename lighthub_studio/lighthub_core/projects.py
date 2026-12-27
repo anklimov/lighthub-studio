@@ -56,7 +56,8 @@ def hardware_from_info(info):
 def check_baseline(doc, board, hardware):
     profile = BOARDS["profiles"].get(board, {})
     base = BOARDS["profiles"].get(profile.get("based_on"), profile)
-    reserved = set(base.get("reserved", [])) | set(hardware.get("protected", []))
+    # PROTECTED_PINS is a command authorization policy, not a pin reservation.
+    reserved = set(base.get("reserved", []))
     reserved.add(hardware.get("cs"))
     occupied = set()
 
@@ -198,6 +199,7 @@ class Projects:
                     False,
                     vault,
                     source,
+                    previous["annotations"],
                 )
             return self.read(pid)
         try:
@@ -218,10 +220,11 @@ class Projects:
             raise StudioError("У контроллера уже есть проект. Обновите список.", 409) from None
         return self.read(pid)
 
-    def _append(self, pid, revision, text, layout, board, approve, vault, source):
+    def _append(self, pid, revision, text, layout, board, approve, vault, source, annotations=None):
         data = {
             "text": text,
             "layout": layout,
+            "annotations": annotations or {},
             "board": board,
             "vault": vault,
             "source": source,
@@ -241,7 +244,7 @@ class Projects:
             (revision, revision if approve else None, pid),
         )
 
-    def save(self, pid, expected, text, layout, board, approve, base=None):
+    def save(self, pid, expected, text, layout, board, approve, base=None, annotations=None):
         project = self.row(pid)
         if project["revision"] != expected:
             raise StudioError(
@@ -271,6 +274,7 @@ class Projects:
                 approve,
                 vault,
                 previous["source"],
+                annotations if annotations is not None else previous.get("annotations"),
             )
         return self.read(pid)
 
@@ -313,6 +317,7 @@ class Projects:
         number = revision or project["revision"]
         data = self._data(pid, number)
         del data["vault"]
+        data.setdefault("annotations", {})
         data["base"] = number
         versions = self.db.execute(
             "SELECT revision,created,approved FROM draft WHERE project=? ORDER BY revision DESC",

@@ -18,7 +18,16 @@ import {
   type ReactFlowInstance,
 } from '@xyflow/react'
 import { Box, CircleAlert, Lightbulb, MousePointerClick, Thermometer, GitFork } from 'lucide-react'
-import { nodeHeight, pinName, type Board, type Graph, type Layout, type Point, type Vertex } from './logic'
+import {
+  heading,
+  nodeHeight,
+  pinName,
+  type Board,
+  type Graph,
+  type Layout,
+  type Point,
+  type Vertex,
+} from './logic'
 import '@xyflow/react/dist/style.css'
 
 type BlockNode = Node<{ v: Vertex; caption: string; outlet: boolean }, 'logic'>
@@ -54,7 +63,8 @@ function Block({ data: { v, caption, outlet } }: NodeProps<BlockNode>) {
           <Icon />
         </span>
         <div>
-          <strong title={v.title}>{v.title}</strong>
+          <strong title={heading(v)}>{heading(v)}</strong>
+          {!!v.signedPins?.length && <small className="signed-pin">Требуется подпись</small>}
           <small>{caption}</small>
         </div>
       </div>
@@ -181,9 +191,7 @@ export default function Canvas({
   const outlets = useMemo(
     () =>
       new Set(
-        graph.wires
-          .filter((w) => !byId.get(w.source)?.events.includes(w.event))
-          .map((w) => w.source),
+        graph.wires.filter((w) => !byId.get(w.source)?.events.includes(w.event)).map((w) => w.source),
       ),
     [graph, byId],
   )
@@ -200,7 +208,7 @@ export default function Canvas({
             v,
             outlet: outlets.has(v.id),
             caption:
-              v.pin === undefined || v.pins?.length === 0
+              v.kind === 'input' || v.pin === undefined || v.pins?.length === 0
                 ? v.description
                 : `${v.description} · ${pinName(board, v.pin)}`,
           },
