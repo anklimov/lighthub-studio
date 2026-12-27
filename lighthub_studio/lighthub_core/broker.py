@@ -2,8 +2,6 @@ import asyncio
 import json
 import re
 import ssl
-from collections import deque
-from datetime import UTC, datetime
 from uuid import uuid4
 
 import aiomqtt
@@ -24,9 +22,10 @@ def discovery(device, channel, relay, name, template=None, subpath=""):
 
 
 class Broker:
-    def __init__(self, store, options, ha=None):
+    def __init__(self, store, options, ha=None, on_event=None, on_change=None):
         self.ha = ha
-        self.events = deque(maxlen=400)
+        self.on_event = on_event
+        self.on_change = on_change
         self.store = store
         self.options = options
         self.prefix = options.get("discovery_prefix", "homeassistant")
@@ -104,13 +103,8 @@ class Broker:
                                 value,
                             ):
                                 value = f"[{len(msg.payload)} Б]"
-                            self.events.append(
-                                {
-                                    "time": datetime.now(UTC).isoformat(),
-                                    "topic": topic,
-                                    "value": value,
-                                }
-                            )
+                            if self.on_event:
+                                self.on_event(topic, value)
                             self.values[topic] = value
             except (aiomqtt.MqttError, OSError, TimeoutError, StudioError):
                 pass
@@ -124,9 +118,13 @@ class Broker:
             if self.ha and self.ha.skip:
                 await asyncio.to_thread(self.ha.refresh)
             self.sync_failed = False
-            for row in self.store.publications():
-                if row["broker"] == self.identity:
-                    await self.deliver(row)
+            try:
+                for row in self.store.publications():
+                    if row["broker"] == self.identity:
+                        await self.deliver(row)
+            finally:
+                if self.on_change:
+                    self.on_change(self)
 
     async def deliver(self, row):
         # The only retained writes are to discovery topics owned by this database.
@@ -214,6 +212,8 @@ class Broker:
             topic = f"{self.prefix}/{domain}/lh_{device['id']}/ch_{channel}/config"
             payload = discovery(device, channel, relay, name, template, subpath)
             self.store.queue(device["id"], relay["key"], channel, self.identity, topic, payload)
+            if self.on_change:
+                self.on_change(self)  # retained state can arrive during subscribe
             await self.deliver(self.store.publication(device["id"], relay["key"]))
 
     def same_broker(self, row):
@@ -229,4 +229,6 @@ class Broker:
             if not self.client:
                 raise StudioError("Брокер MQTT недоступен.", 503)
             self.store.action(row["channel"], "remove")
+            if self.on_change:
+                self.on_change(self)
             await self.deliver(self.store.publication(device, key))

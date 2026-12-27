@@ -10,6 +10,7 @@ from lighthub_core.broker import Broker
 from lighthub_core.controller import Snapshot
 from lighthub_core.store import Store
 from studio.homeassistant import HomeAssistant
+from studio.logs import Logs
 
 
 def test_discovery_lifecycle(tmp_path):
@@ -39,7 +40,13 @@ def test_discovery_lifecycle(tmp_path):
         device = store.get(store.save(Snapshot(info, None, ram), "Office", "192.168.10.11", 80))
         summary = store.history(device["id"])[0]
         relay = summary["relays"][0]
-        broker = Broker(store, {"mqtt_host": host, "mqtt_port": port})
+        logs = Logs(store, {})
+        broker = Broker(
+            store,
+            {"mqtt_host": host, "mqtt_port": port},
+            on_event=logs.mqtt,
+            on_change=logs.subscriptions,
+        )
         runner = asyncio.create_task(broker.run())
         try:
             async with asyncio.timeout(12), aiomqtt.Client(host, port) as ha:
@@ -75,6 +82,8 @@ def test_discovery_lifecycle(tmp_path):
                     and json.loads(update.payload)["unique_id"] == payload["unique_id"]
                 )
                 assert broker.view()[0]["value"] == "ON"
+                event = logs.view(device["id"], q="ON", source="MQTT")["entries"][0]
+                assert event["topic"] == relay["state"]
                 await ha.publish("homeassistant/status", "online", qos=1)
                 assert (await anext(ha.messages)).payload == update.payload
                 (tmp_path / "configuration.yaml").write_text(
@@ -83,6 +92,7 @@ def test_discovery_lifecycle(tmp_path):
                 broker.ha = HomeAssistant({}, tmp_path)
                 await broker.sync()
                 assert broker.view()[0]["action"] == "manual"
+                assert relay["state"] not in logs.topics
                 with pytest.raises(StudioError, match="ручной"):
                     await broker.publish(device, summary, relay, "Duplicate")
                 await broker.remove(device["id"], relay["key"])
@@ -99,6 +109,7 @@ def test_discovery_lifecycle(tmp_path):
                 )
                 await broker.remove(device["id"], relay["key"])
                 assert not (await anext(ha.messages)).payload
+                assert not logs.topics
                 with pytest.raises(StudioError):
                     await broker.remove(device["id"], "unknown")
         finally:

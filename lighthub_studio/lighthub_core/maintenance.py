@@ -13,6 +13,7 @@ from .controller import (
     ReadingChanged,
     connection,
     decode,
+    log_levels,
 )
 from .document import TOKEN
 from .network import valid_mac
@@ -131,6 +132,8 @@ async def maintain(store, projects, access, ha, request, image=None):
     path = "/command/" + action
     tag = None
     if action == "log":
+        if request.serial is None or request.udp is None:
+            raise StudioError("Укажите уровни Serial и UDP (0–9).")
         data = f"{request.serial} {request.udp}\n".encode()
     elif action == "pwd":
         password = ha.mqtt_password(before)
@@ -225,6 +228,8 @@ async def maintain(store, projects, access, ha, request, image=None):
             row["port"],
             access.auth if row["auth"] or action == "otapwd" and not archive else None,
             archive=archive,
+            before=action if archive else None,
+            target=tag,
         )
 
     async def write(path, body=b"", expected=info):
@@ -262,12 +267,28 @@ async def maintain(store, projects, access, ha, request, image=None):
         if action == "otapwd" and exc.status in (403, 409):
             store.set_credentials(device, original if row["auth"] else None)
         raise
-    if action in ("pwd", "log"):
-        return (
-            "Плата приняла команду "
-            + action
-            + (". Переподключение MQTT — после перезапуска." if action == "pwd" else ".")
-        )
+    if action == "pwd":
+        return "Плата приняла команду pwd. Переподключение MQTT — после перезапуска."
+    if action == "log":
+        after = await access.read(info_only=True, attempts=3, levels=True)
+        actual = log_levels(after.info)
+        if not actual:
+            return "Плата приняла log. Эта прошивка не сообщает уровни, проверить результат нельзя."
+        if any(
+            after.info.get(k) != info.get(k)
+            for k in ("fw", "etag", "saved_etag", "active", "stored")
+        ):
+            raise StudioError(
+                "Конфигурация изменилась во время настройки журнала. Обновите карточку.", 409
+            )
+        legacy = after.info["log"].get("legacy")
+        if not legacy:
+            before.info = after.info
+            update(before)
+        levels = f"Serial: {actual['serial']} · UDP: {actual['udp']}."
+        if (actual["serial"], actual["udp"]) != (request.serial, request.udp):
+            raise StudioError("Плата вернула другие уровни. " + levels, 409)
+        return ("Проверены сохранённые уровни. " if legacy else "Уровни проверены. ") + levels
     if action == "otapwd":
         await write("/command/reboot")
         access.auth = store.pending(device)
@@ -318,6 +339,15 @@ async def maintain(store, projects, access, ha, request, image=None):
             v = after.info
             if v.get("mpu") != info["mpu"]:
                 raise StudioError("MPU не совпадает.", 409)
+            if action in ("load", "deploy", "push", "restore") and v["stored"] == "invalid":
+                update(after)
+                offset = v.get("parse_offset")
+                where = f" Разбор остановился после {offset} Б." if type(offset) is int else ""
+                raise StudioError(
+                    f"Контроллер не смог загрузить Flash · {tag or 'без ETag'}.{where} "
+                    "Проверьте JSON и объём памяти. Можно восстановить предыдущий снимок.",
+                    409,
+                )
             if action == "otapwd":
                 if access.auth != store.pending(device):
                     access.auth = store.pending(device)

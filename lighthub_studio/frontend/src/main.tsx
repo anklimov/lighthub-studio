@@ -58,7 +58,8 @@ type Modal =
   | { kind: 'result'; message: string }
   | { kind: 'deleteProject'; project: Summary }
   | { kind: 'access'; target: Candidate; device?: Device; previous?: Summary }
-  | { kind: 'history' | 'forget' | 'delete' | 'logs' | 'readopt'; device: Device }
+  | { kind: 'history' | 'forget' | 'delete' | 'readopt'; device: Device }
+  | { kind: 'logs'; device?: Device; devices: Device[] }
   | {
       kind: 'operate'
       device: Device
@@ -90,22 +91,44 @@ function Versions({ device }: { device: Device }) {
   }, [device])
   return (
     <>
-      <p>Последние снимки · {device.name}. Сохранены отдельно от эталонного проекта.</p>
+      <p>
+        {device.name} · последнее чтение {date(device.snapshot.created)}
+      </p>
+      <p className="note">
+        Flash: {device.snapshot.saved_etag || '—'} · RAM: {device.snapshot.etag || '—'}
+        <br />
+        CRC32 Flash / RAM: {device.snapshot.flash_crc32 || '—'} / {device.snapshot.ram_crc32 || '—'}
+      </p>
+      <p>
+        Снимок перед операцией содержит прежнюю конфигурацию. ETag обозначает источник, CRC32 — фактические
+        байты. Рабочие значения RAM могут меняться сами.
+      </p>
       {error || (!list.length && spin)}
       {list.map((s, i) => (
         <details key={s.id} open={i === 0}>
           <summary>
             <LockKeyhole />
             {date(s.created)}
+            {s.before && <small>до {s.before}</small>}
             <ChevronDown />
           </summary>
           <dl>
+            {s.target && (
+              <>
+                <dt>Цель операции</dt>
+                <dd>{s.target}</dd>
+              </>
+            )}
             <dt>Прошивка</dt>
             <dd>{s.fw}</dd>
             <dt>Flash</dt>
             <dd>{s.flash_size ? `${s.flash_size} Б · ${s.saved_etag || 'без ETag'}` : s.stored}</dd>
             <dt>RAM</dt>
             <dd>{s.ram_size ? `${s.ram_size} Б · ${s.etag || 'без ETag'}` : 'не активна'}</dd>
+            <dt>CRC32 Flash / RAM</dt>
+            <dd>
+              {s.flash_crc32 || '—'} / {s.ram_crc32 || '—'}
+            </dd>
             <dt>Каналы / входы</dt>
             <dd>
               {s.items} / {s.inputs}
@@ -305,8 +328,8 @@ function Dialog({
       </p>
     )
   } else if (modal.kind === 'logs') {
-    title = 'Журнал · ' + modal.device.name
-    body = <Journal device={modal.device} />
+    title = 'Журнал контроллеров'
+    body = <Journal device={modal.device} devices={modal.devices} />
   } else if (modal.kind === 'operate') {
     const { device, offer, project } = modal
     title = (offer ? 'Настроить доступ' : 'Управление') + ' · ' + device.name
@@ -364,7 +387,7 @@ function Dialog({
     body = (
       <>
         <dl>
-          <dt>Studio 0.5.0</dt>
+          <dt>Studio 0.6.0</dt>
           <dd>{ctx?.dev ? 'Локальный запуск' : 'HA Ingress'}</dd>
           <dt>Интерфейс</dt>
           <dd>{ctx?.interfaces.join(', ') || 'не найден'}</dd>
@@ -464,6 +487,7 @@ function Dialog({
   }
   return (
     <dialog
+      className={modal.kind === 'logs' ? 'journal-dialog' : undefined}
       ref={ref}
       aria-labelledby="modal-title"
       onCancel={(e) => {
@@ -865,12 +889,18 @@ function App() {
               <Layers />
               Мои контроллеры <b>{devices.length}</b>
             </h2>
-            {ctx?.site_configured && (
-              <button className="secondary" onClick={() => setModal({ kind: 'site', devices })}>
-                <KeyRound />
-                Применить доступ сайта ко всем
+            <div className="tools">
+              <button className="secondary" onClick={() => setModal({ kind: 'logs', devices })}>
+                <Radio />
+                Общий журнал
               </button>
-            )}
+              {ctx?.site_configured && (
+                <button className="secondary" onClick={() => setModal({ kind: 'site', devices })}>
+                  <KeyRound />
+                  Применить доступ сайта ко всем
+                </button>
+              )}
+            </div>
             {devices.map((d) => {
               const s = d.snapshot
               const project = projects.find((p) => p.device === d.id)
@@ -890,11 +920,23 @@ function App() {
                     <div>
                       <strong>
                         <Cpu />
-                        {s.mpu.toUpperCase()} · {s.items} кан.
+                        {s.mpu.toUpperCase()} · {s.items} кан. · {s.inputs} вх.
                       </strong>
+                      <small>Прошивка: {s.fw}</small>
                       <small>
-                        Входы: {s.inputs} · Реле: {s.relays.length}
+                        {d.log
+                          ? `Serial ${d.log.serial} · UDP ${d.log.udp}${d.log.paused ? ' · пауза' : d.log.ready === 0 ? ' · не запущен' : ''}`
+                          : 'Уровни: см. «Управление»'}
                       </small>
+                      {d.network && (
+                        <small
+                          title={`Сохранено: ${d.network.ip} · маска ${d.network.mask} · шлюз ${d.network.gw} · DNS ${d.network.dns}`}
+                        >
+                          {d.network.dhcp_fallback || d.network.ip === '0.0.0.0'
+                            ? 'DHCP'
+                            : 'Статический IP'}
+                        </small>
+                      )}
                     </div>
                     <div>
                       <strong>
@@ -904,6 +946,10 @@ function App() {
                       <small>{date(s.created)}</small>
                       <small>Flash: {s.saved_etag || '—'}</small>
                       <small>RAM: {s.etag || '—'}</small>
+                      {s.stored === 'invalid' && <small className="error">Ошибка загрузки Flash</small>}
+                      {s.etag && s.saved_etag && s.saved_etag !== s.etag && (
+                        <small className="revision-warning">Ревизии различаются</small>
+                      )}
                     </div>
                     {d.channels.length ? (
                       <button disabled={!!checking} onClick={() => active(d, 'publish')}>
@@ -912,6 +958,19 @@ function App() {
                       </button>
                     ) : (
                       <small>Нет каналов MQTT в RAM</small>
+                    )}
+                  </div>
+                  <div className="channel-summary">
+                    {Object.entries(d.types).map(([type, count]) => (
+                      <span key={type}>
+                        {type} <b>{count}</b>
+                      </span>
+                    ))}
+                    {d.portal.get === 1 && (
+                      <small>
+                        Портал: {d.portal.server}
+                        {d.portal.uri} · автосохранение {d.portal.save ? 'вкл.' : 'выкл.'}
+                      </small>
                     )}
                   </div>
                   {d.health?.state === 'factory' && (
@@ -969,7 +1028,7 @@ function App() {
                       <Cpu />
                       {checking === d.id ? 'Проверка…' : 'Управление'}
                     </button>
-                    <button onClick={() => setModal({ kind: 'logs', device: d })}>
+                    <button onClick={() => setModal({ kind: 'logs', device: d, devices })}>
                       <Radio />
                       Журнал
                     </button>
@@ -977,10 +1036,12 @@ function App() {
                       <Database />
                       Свойства и снимок
                     </button>
-                    <button onClick={() => setModal({ kind: 'readopt', device: d })}>
-                      <RefreshCw />
-                      После перепрошивки
-                    </button>
+                    {(d.health?.state !== 'online' || d.pending || !s.active || s.stored === 'invalid') && (
+                      <button onClick={() => setModal({ kind: 'readopt', device: d })}>
+                        <RefreshCw />
+                        После перепрошивки
+                      </button>
+                    )}
                     <button onClick={() => setModal({ kind: 'history', device: d })}>
                       <History />
                       История

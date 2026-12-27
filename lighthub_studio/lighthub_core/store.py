@@ -22,6 +22,7 @@ class Store:
             with os.fdopen(os.open(key, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600), "wb") as file:
                 file.write(AESGCM.generate_key(256))
         self.cipher = AESGCM(key.read_bytes())
+        self.database = database
         self.db = sqlite3.connect(database)
         self.db.row_factory = sqlite3.Row
         self.db.executescript("""
@@ -136,8 +137,10 @@ class Store:
                 (action, int(backup)),
             )
 
-    def save(self, snapshot, name, ip, port, auth=None, *, archive=True):
+    def save(self, snapshot, name, ip, port, auth=None, *, archive=True, before=None, target=None):
         summary = snapshot.summary()
+        if before:
+            summary.update(before=before, target=target)
         mac = summary["mac"]
         row = self.db.execute("SELECT id FROM device WHERE mac=?", (mac,)).fetchone()
         device = row["id"] if row else uuid4().hex
@@ -177,6 +180,25 @@ class Store:
                 self.db.execute("INSERT INTO live_state VALUES(?,?)", (device, sid))
         return device
 
+    def _summary(self, sid, created, summary, snap=None):
+        from .controller import fingerprints
+
+        data = json.loads(self.open(sid + ":summary", summary))
+        if "flash_crc32" not in data:
+            # Old archives did not store checksums. Derive them from the immutable
+            # encrypted files, never from current controller state.
+            if snap is None:
+                row = self.db.execute(
+                    "SELECT flash,ram FROM snapshot WHERE id=?", (sid,)
+                ).fetchone()
+                files = [
+                    self.open(sid + ":" + k, row[k]) if row[k] else None for k in ("flash", "ram")
+                ]
+            else:
+                files = [snap.flash, snap.ram]
+            data.update(fingerprints(*files))
+        return dict(id=sid, created=created, **data)
+
     def history(self, device, limit=50):
         rows = self.db.execute(
             """
@@ -185,17 +207,10 @@ class Store:
         """,
             (device, limit),
         )
-        return [
-            dict(
-                id=r["id"],
-                created=r["created"],
-                **json.loads(self.open(r["id"] + ":summary", r["summary"])),
-            )
-            for r in rows
-        ]
+        return [self._summary(r["id"], r["created"], r["summary"]) for r in rows]
 
     def devices(self, device=None):
-        from .controller import channels, decode
+        from .controller import channel_counts, channels, decode, log_levels
 
         rows = self.db.execute(
             """SELECT d.id, mac, name, ip, port, auth IS NOT NULL AS remembered, latest, created,
@@ -206,15 +221,24 @@ class Store:
         result = []
         for row in rows:
             snap = self.snapshot(row["id"])
+            ram = decode(snap.ram) if snap.ram else {}
+            network = snap.info.get("network")
+            syslog = ram.get("syslog")
             result.append(
                 dict(
                     {k: row[k] for k in ("id", "mac", "name", "ip", "port", "remembered")},
-                    snapshot=dict(
-                        id=row["latest"],
-                        created=row["created"],
-                        **json.loads(self.open(row["latest"] + ":summary", row["summary"])),
-                    ),
-                    channels=channels(decode(snap.ram), snap.info) if snap.ram else [],
+                    snapshot=self._summary(row["latest"], row["created"], row["summary"], snap),
+                    channels=channels(ram, snap.info) if snap.ram else [],
+                    types=channel_counts(ram),
+                    log=log_levels(snap.info),
+                    syslog_port=(syslog[1] if len(syslog) > 1 and type(syslog[1]) is int else 514)
+                    if isinstance(syslog, list) and syslog
+                    else None,
+                    network={
+                        k: network.get(k) for k in ("ip", "dns", "gw", "mask", "dhcp_fallback")
+                    }
+                    if isinstance(network, dict)
+                    else None,
                     pending=bool(self.pending(row["id"])),
                     portal={k: snap.info.get(k) for k in ("get", "save", "server", "uri")},
                 )

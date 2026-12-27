@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { api, date, encodeFile, type Device, type Snapshot } from './api'
 import type { Summary } from './projects'
 
@@ -17,6 +17,10 @@ export type Action = keyof typeof actions
 
 export function Health({ device }: { device: Device }) {
   const health = device.health
+  const pull = device.portal.get === 1 && (health?.state === 'online' || health?.state === 'factory')
+  const hint = pull
+    ? `${health.detail.replace(/\.$/, '')}. При запуске плата запрашивает конфигурацию с ${device.portal.server || 'портала'}${device.portal.uri || ''}. Успешная запись во Flash из Studio отключает автозагрузку. Для применения в RAM нужен load.`
+    : health?.detail
   const label = health
     ? {
         online: health.site ? 'Доступ сайта' : 'На связи',
@@ -26,10 +30,72 @@ export function Health({ device }: { device: Device }) {
       }[health.state]
     : 'Не проверен'
   return (
-    <small className="controller-health" title={health?.detail}>
-      <i className={health?.state === 'error' ? 'fault' : health?.state || 'offline'} />
+    <small className="controller-health" title={hint}>
+      <i className={health?.state === 'error' ? 'fault' : pull ? 'factory' : health?.state || 'offline'} />
       {label}
+      {pull ? ' · Автозагрузка с портала' : ''}
     </small>
+  )
+}
+
+function LogLevels({ device }: { device: Device }) {
+  const ref = useRef<HTMLDivElement>(null)
+  const [attempt, retry] = useState(0)
+  const [result, setResult] = useState<{ log: Device['log']; legacy: boolean; default: boolean }>()
+  const [error, setError] = useState('')
+  useEffect(() => {
+    let active = true
+    const form = new FormData(ref.current?.closest('form') ?? undefined)
+    const auth = {
+      saved: form.has('saved'),
+      automatic: form.has('automatic'),
+      username: form.get('username') || '',
+      password: form.get('password') || '',
+    }
+    api<NonNullable<typeof result>>(`devices/${device.id}/levels`, auth)
+      .then((value) => {
+        if (active) setResult(value)
+      })
+      .catch((e) => {
+        if (active) setError(e.message)
+      })
+    return () => {
+      active = false
+    }
+  }, [device.id, attempt])
+  const levels = result?.log
+  if (!result && !error) return <div ref={ref}>Читаем уровни с контроллера…</div>
+  return (
+    <>
+      {result?.default && device.health?.state !== 'factory' && (
+        <p className="access-warning">Вход с заводским паролем.</p>
+      )}
+      <p>
+        {levels
+          ? `${result?.legacy ? 'Сохранено в LHC3' : 'Сейчас на плате'}: Serial ${levels.serial} · UDP ${levels.udp}`
+          : `${error} Уровни неизвестны. Введите оба значения.`}
+      </p>
+      <div className="fields">
+        {(['serial', 'udp'] as const).map((name) => (
+          <label key={name}>
+            {name.toUpperCase()}
+            <input name={name} type="number" min={0} max={9} required defaultValue={levels?.[name] ?? ''} />
+          </label>
+        ))}
+      </div>
+      <small>0 — выключено · 3 — ошибки · 6 — инфо · 7 — отладка. Оба уровня сохраняются на плате.</small>
+      <button
+        type="button"
+        className="secondary"
+        onClick={() => {
+          setResult(undefined)
+          setError('')
+          retry((n) => n + 1)
+        }}
+      >
+        Прочитать уровни заново
+      </button>
+    </>
   )
 }
 
@@ -189,26 +255,7 @@ export function Settings({
           </small>
         </>
       )}
-      {action === 'log' && (
-        <>
-          <div className="fields">
-            {['serial', 'udp'].map((name) => (
-              <label key={name}>
-                {name.toUpperCase()}
-                <input
-                  name={name}
-                  type="number"
-                  min={0}
-                  max={9}
-                  required
-                  defaultValue={name === 'serial' ? 7 : 0}
-                />
-              </label>
-            ))}
-          </div>
-          <small>0–9 · 7 debug · 9 trace. Оба уровня сохраняются в контроллере.</small>
-        </>
-      )}
+      {action === 'log' && <LogLevels device={device} />}
       {action === 'otapwd' && (
         <>
           {site && (
@@ -285,35 +332,169 @@ export async function encodeImage(file: File) {
   return encodeFile(file)
 }
 
-export function Journal({ device }: { device: Device }) {
+export function Journal({ device, devices }: { device?: Device; devices: Device[] }) {
   const [log, setLog] = useState<{
     state: string
-    entries: { topic: string; value: string; time: string }[]
+    port: number
+    limit: number
+    persist: boolean
+    storage_error: boolean
+    filtered: number
+    unknown: number
+    rotated: number
+    cursor: number
+    more: boolean
+    entries: { seq: number; name: string; source: string; topic: string; value: string; time: string }[]
   }>()
+  const [selected, setSelected] = useState(device?.id || '')
+  const [words, setWords] = useState('')
+  const [source, setSource] = useState('')
+  const [until, setUntil] = useState<number>()
+  const [pages, setPages] = useState<number[]>([])
+  const live = until === undefined
+  const current = devices.find((d) => d.id === selected)
   const [error, setError] = useState('')
   useEffect(() => {
-    const update = () =>
-      api<NonNullable<typeof log>>(`devices/${device.id}/logs`)
-        .then(setLog)
-        .catch((e) => setError(e.message))
-    update()
-    const id = setInterval(update, 3000)
-    return () => clearInterval(id)
-  }, [device.id])
+    let active = true
+    const query = new URLSearchParams({ device: selected, q: words, source })
+    if (until !== undefined) query.set('until', String(until))
+    if (pages.length) query.set('before', String(pages[pages.length - 1]))
+    async function update() {
+      try {
+        const value = await api<NonNullable<typeof log>>(`logs?${query}`)
+        if (active) {
+          setLog(value)
+          setError('')
+        }
+      } catch (e) {
+        if (active) setError((e as Error).message)
+      }
+      if (active && live) timer = window.setTimeout(update, 2000)
+    }
+    let timer = window.setTimeout(update, 150)
+    return () => {
+      active = false
+      window.clearTimeout(timer)
+    }
+  }, [selected, words, source, until, pages, live])
   return (
     <>
-      <p>MQTT опубликованных каналов · {log?.state || error || '…'}</p>
-      <small>Для syslog задайте порт syslog_port в Studio и адрес получателя в конфигурации платы.</small>
-      <div className="journal">
-        {log?.entries.map((e, i) => (
-          <div key={i}>
+      <div className="journal-filters">
+        <label>
+          Контроллер
+          <select
+            value={selected}
+            onChange={(e) => {
+              setSelected(e.target.value)
+              setPages([])
+            }}
+          >
+            <option value="">Все контроллеры</option>
+            {devices.map((d) => (
+              <option key={d.id} value={d.id}>
+                {d.name} · {d.ip}
+              </option>
+            ))}
+          </select>
+        </label>
+        <label>
+          Источник
+          <select
+            value={source}
+            onChange={(e) => {
+              setSource(e.target.value)
+              setPages([])
+            }}
+          >
+            <option value="">UDP и MQTT</option>
+            <option>UDP</option>
+            <option>MQTT</option>
+          </select>
+        </label>
+        <label>
+          Поиск
+          <input
+            type="search"
+            maxLength={128}
+            placeholder="Имя, топик, слова…"
+            value={words}
+            onChange={(e) => {
+              setWords(e.target.value)
+              setPages([])
+            }}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') e.preventDefault()
+            }}
+          />
+        </label>
+      </div>
+      <div className="row">
+        <label className="check">
+          <input
+            type="checkbox"
+            checked={live}
+            disabled={!log}
+            onChange={(e) => {
+              setUntil(e.target.checked ? undefined : log?.cursor)
+              setPages([])
+            }}
+          />
+          Живой журнал
+        </label>
+        <small>
+          {log?.state || '…'} · {live ? 'обновление 2 с' : 'пауза просмотра'}
+        </small>
+      </div>
+      {log && (
+        <small>
+          До {log.limit} на плату · {log.persist ? 'зашифровано на диске' : 'в памяти'} · за сеанс:
+          вытеснено {log.rotated}, скрыто {log.filtered}, неизвестных UDP {log.unknown}
+        </small>
+      )}
+      {current && (
+        <small>
+          {current.log
+            ? `UDP ${current.log.udp} · ${current.log.paused ? 'пауза отправителя' : current.log.ready === 1 ? 'отправитель запущен' : current.log.ready === 0 ? 'отправитель не запущен' : 'нет статуса'}`
+            : ''}{' '}
+          {current.syslog_port ? ` · порт платы ${current.syslog_port}` : ' · syslog не задан в RAM'}
+        </small>
+      )}
+      {current?.syslog_port && log && current.syslog_port !== log.port ? (
+        <p className="access-warning">Порт платы и syslog_port Studio не совпадают.</p>
+      ) : null}
+      {log?.storage_error && (
+        <p className="error">Ошибка хранения журнала. Проверьте диск и ключ Studio.</p>
+      )}
+      {error && <p className="error">{error}</p>}
+      <div className="journal" key={`${selected}:${source}:${words}:${pages.length}`}>
+        {log?.entries.map((e) => (
+          <div key={e.seq}>
             <small>
-              {date(e.time)} · {e.topic}
+              {date(e.time)} · {e.name} · {e.source} · {e.topic}
             </small>
             {e.value}
           </div>
         ))}
-        {!log?.entries.length && <p>Пока нет событий</p>}
+        {!log?.entries.length && <p>{!log ? 'Загрузка…' : 'Нет событий по выбранным условиям'}</p>}
+      </div>
+      <div className="tools">
+        {!!pages.length && (
+          <button type="button" className="secondary" onClick={() => setPages((p) => p.slice(0, -1))}>
+            Новее
+          </button>
+        )}
+        {log?.more && (
+          <button
+            type="button"
+            className="secondary"
+            onClick={() => {
+              if (live) setUntil(log.cursor)
+              setPages((p) => [...p, log.entries[log.entries.length - 1].seq])
+            }}
+          >
+            Старее
+          </button>
+        )}
       </div>
     </>
   )

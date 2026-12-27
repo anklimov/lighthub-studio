@@ -21,6 +21,7 @@ from lighthub_core.controller import (
     channels,
     connection,
     decode,
+    log_levels,
 )
 from lighthub_core.maintenance import maintain, portal
 from lighthub_core.network import Network
@@ -113,8 +114,8 @@ class Operation(Access):
     use_site: bool = False
     apply: bool = True
     backup: bool | None = None
-    serial: int = Field(default=7, ge=0, le=9)
-    udp: int = Field(default=0, ge=0, le=9)
+    serial: int | None = Field(default=None, ge=0, le=9)
+    udp: int | None = Field(default=None, ge=0, le=9)
     server: str = Field(default="", max_length=31)
     project: str = ""
     revision: int | None = None
@@ -161,8 +162,8 @@ def create_app(path, options, dev=False):
     projects = Projects(store)
     network = Network(options.get("interface_ip"))
     ha = HomeAssistant(options)
-    broker = Broker(store, options, ha)
-    logs = Logs()
+    logs = Logs(store, options)
+    broker = Broker(store, options, ha, on_event=logs.mqtt, on_change=logs.subscriptions)
     portal_url = options.get("portal_url", "").rstrip("/")
     if portal_url in ("", "http://lighub.com/cnf"):
         portal_url = "http://lazyhome.ru/cnf"
@@ -237,6 +238,7 @@ def create_app(path, options, dev=False):
     async def lifespan(app):
         await logs.start(options)
         task = asyncio.create_task(broker.run())
+        writer = asyncio.create_task(logs.writer()) if logs.persist else None
         try:
             yield
         finally:
@@ -245,6 +247,9 @@ def create_app(path, options, dev=False):
             task.cancel()
             with suppress(asyncio.CancelledError):
                 await task
+            if writer:
+                logs.stop.set()
+                await writer
             store.db.close()
 
     app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
@@ -313,7 +318,7 @@ def create_app(path, options, dev=False):
                 async with asyncio.timeout(23):
                     now = await access.read(info_only=True, attempts=2)
                     last = store.snapshot(device)
-                    if any(
+                    changed = any(
                         now.info.get(k) != last.info.get(k)
                         for k in (
                             "fw",
@@ -326,8 +331,15 @@ def create_app(path, options, dev=False):
                             "server",
                             "uri",
                         )
+                    )
+                    if changed or any(
+                        now.info.get(k) != last.info.get(k) for k in ("log", "network")
                     ):
-                        snap = await access.read(attempts=3)
+                        if changed:
+                            snap = await access.read(attempts=3)
+                        else:
+                            snap = last
+                            snap.info = now.info
                         store.save(
                             snap,
                             row["name"],
@@ -345,6 +357,19 @@ def create_app(path, options, dev=False):
                     "detail": exc.message,
                 }
             return dict(store.devices(device)[0], health=health[device])
+
+    @app.post("/api/v1/devices/{device}/levels")
+    async def levels(device: str, data: Access | None = None):
+        async with device_lock(device):
+            row = store.get(device)
+            async with connected(row, data) as access:
+                info = (await access.read(info_only=True, levels=True)).info
+                levels = log_levels(info)
+                return {
+                    "log": levels,
+                    "legacy": bool(levels and info["log"].get("legacy")),
+                    "default": access.default,
+                }
 
     @app.get("/api/v1/projects")
     async def listing():
@@ -450,6 +475,7 @@ def create_app(path, options, dev=False):
             if pending and (auth == pending or access.default):
                 store.set_credentials(device, auth if data.remember or auth == pending else None)
             access.row = store.get(device)
+            logs.reindex()
             record(access)
             result = {
                 "id": device,
@@ -496,11 +522,21 @@ def create_app(path, options, dev=False):
     async def delete(device: str):
         async with operations, device_lock(device), broker.lock:
             store.forget_device(device)
+            logs.reindex()
             health.pop(device, None)
 
     @app.get("/api/v1/devices/{device}/logs")
-    async def log_view(device: str):
-        return logs.view(store.get(device), broker)
+    @app.get("/api/v1/logs")
+    async def log_view(
+        device: str | None = None,
+        q: Annotated[str, StringConstraints(max_length=128)] = "",
+        source: Literal["UDP", "MQTT", ""] = "",
+        until: int | None = None,
+        before: int | None = None,
+    ):
+        if device:
+            store.get(device)
+        return logs.view(device, q, source, until, before)
 
     @app.post("/api/v1/devices/{device}/operate")
     async def operate(device: str, data: Operation):

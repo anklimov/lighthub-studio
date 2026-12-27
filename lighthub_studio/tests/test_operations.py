@@ -197,6 +197,7 @@ def test_manage_controller_via_ingress(tmp_path, monkeypatch):
     current = "factory-test"
     pending = None
     corrupt = False
+    fail_parse = False
     boot_reads = 0
     reset_on_post = False
 
@@ -215,6 +216,14 @@ def test_manage_controller_via_ingress(tmp_path, monkeypatch):
         if request.headers["authorization"] != "Basic " + token:
             return httpx.Response(401)
         if request.method == "GET":
+            if path == "/config.bin":
+                assert "log" not in info
+                return httpx.Response(
+                    200,
+                    stream=httpx.ByteStream(
+                        b"LHC3" + bytes(8) + b"\x57" + bytes(51) + b"private-value"
+                    ),
+                )
             data = {
                 "/api/v1/info": json.dumps(info).encode(),
                 "/config.json": flash,
@@ -224,11 +233,17 @@ def test_manage_controller_via_ingress(tmp_path, monkeypatch):
         writes.append((path, request.content))
         if path == "/config.json":
             flash = request.content
-            info.update(saved_etag=push_revision(flash), get=0)
+            info.update(stored="present", saved_etag=push_revision(flash), get=0)
             if corrupt:
                 flash += b" "
+        elif path == "/command/log":
+            serial, udp = map(int, request.content.split())
+            info["log"] = {"serial": serial, "udp": udp, "ready": 1, "paused": 0}
         elif path == "/command/load":
-            info["etag"] = info["saved_etag"]
+            if fail_parse:
+                info.update(active=0, stored="invalid", etag="", parse_offset=97)
+            else:
+                info.update(active=1, etag=info["saved_etag"])
             boot_reads = 8
         elif path == "/sketch":
             current = "factory-test"
@@ -248,7 +263,7 @@ def test_manage_controller_via_ingress(tmp_path, monkeypatch):
     monkeypatch.setattr(asyncio, "sleep", no_wait)
 
     async def scenario():
-        nonlocal corrupt, current, flash, reset_on_post
+        nonlocal corrupt, current, flash, reset_on_post, fail_parse
         app = create_app(
             tmp_path,
             {
@@ -294,6 +309,9 @@ def test_manage_controller_via_ingress(tmp_path, monkeypatch):
             origin = (await client.get(path + "/snapshots")).json()[0]["id"]
             checked = await client.post(path + "/check")
             assert checked.json()["health"]["state"] == "factory"
+            levels = await client.post(path + "/levels")
+            assert levels.json()["legacy"] and levels.json()["log"] == {"serial": 7, "udp": 5}
+            assert "private-value" not in levels.text
             assert (
                 "site-private" not in checked.text
                 and "factory-test" not in (await client.get("context")).text
@@ -323,6 +341,9 @@ def test_manage_controller_via_ingress(tmp_path, monkeypatch):
             assert current == "new-password" and writes[-1] == ("/command/reboot", b"")
             assert (await operate("log", serial=6, udp=4)).status_code == 200
             assert writes[-1] == ("/command/log", b"6 4\n")
+            levels = (await client.post(path + "/levels")).json()
+            assert not levels["legacy"] and levels["log"]["udp"] == 4
+            assert (await client.get("devices")).json()[0]["log"]["serial"] == 6
             p = (await client.get("projects/" + pid)).json()
             edited = json.loads(p["text"])
             edited["items"]["lamp"][1] = 24
@@ -338,6 +359,12 @@ def test_manage_controller_via_ingress(tmp_path, monkeypatch):
             assert (await operate("deploy", project=pid, revision=3)).status_code == 200
             assert flash == RAW.replace(b"22]", b"24]")
             assert writes[count:] == [("/config.json", flash), ("/command/load", b"")]
+            archive = (await client.get(path + "/snapshots")).json()[0]
+            latest = (await client.get("devices")).json()[0]["snapshot"]
+            assert archive["before"] == "deploy" and archive["target"] == latest[
+                "saved_etag"
+            ] == push_revision(flash)
+            assert archive["flash_crc32"] != latest["flash_crc32"]
             # OTA resets HTTP and loads a different configuration from the portal.
             image = b64encode(bytes.fromhex("0080082001000800") + bytes(16384)).decode()
             result = await operate("firmware", image=image, mpu="due")
@@ -361,7 +388,7 @@ def test_manage_controller_via_ingress(tmp_path, monkeypatch):
             assert current == "site-private"
             assert (await client.post(path + "/check")).json()["health"]["site"]
             reset_on_post = True
-            result = await operate("log", backup=False)
+            result = await operate("log", serial=7, udp=0, backup=False)
             assert result.json()["default"] and writes[-1][0] == "/command/log"
             assert len((await client.get(path + "/snapshots")).json()) == len(history) + 1
             assert (await client.get("context")).json()["backups"] == {
@@ -381,6 +408,14 @@ def test_manage_controller_via_ingress(tmp_path, monkeypatch):
             assert (await operate("deploy", project=pid, revision=3)).status_code == 200
             assert (await client.get(path + "/snapshots")).json() == history
             assert flash == RAW.replace(b"22]", b"24]")
+            fail_parse = True
+            count = len(writes)
+            failed = await operate("load")
+            assert failed.status_code == 409 and "97 Б" in failed.text
+            assert writes[count:] == [("/command/load", b"")]
+            assert (await client.get("devices")).json()[0]["snapshot"]["stored"] == "invalid"
+            fail_parse = False
+            assert (await operate("restore", origin=origin)).status_code == 200 and flash == RAW
             corrupt = True
             assert (await operate("push", project=pid, revision=2)).status_code == 409
             assert writes[-1][0] == "/config.json"

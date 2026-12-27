@@ -12,6 +12,10 @@ export type Snapshot = {
   items: number
   inputs: number
   different: number | null
+  flash_crc32?: string
+  ram_crc32?: string
+  before?: string
+  target?: string
   flash_size: number
   ram_size: number
   relays: Relay[]
@@ -23,6 +27,10 @@ export type Device = Candidate & {
   remembered: number
   channels: Channel[]
   pending: boolean
+  types: Record<string, number>
+  log?: { serial: number; udp: number; ready?: number; paused?: number }
+  network?: { ip: string; gw: string; mask: string; dns: string; dhcp_fallback: number }
+  syslog_port?: number
   health?: { state: 'online' | 'factory' | 'offline' | 'error'; detail: string; site?: boolean }
   portal: { server: string; uri: string; get: number; save: number }
 }

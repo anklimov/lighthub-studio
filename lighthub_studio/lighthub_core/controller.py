@@ -1,6 +1,8 @@
 import asyncio
 import json
 import re
+import zlib
+from collections import Counter
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from urllib.parse import parse_qs, urlsplit
@@ -8,7 +10,7 @@ from urllib.parse import parse_qs, urlsplit
 import httpx
 
 from . import StudioError
-from .channels import DEFAULTS, driver
+from .channels import DEFAULTS, TYPES, driver
 from .network import valid_mac
 
 FACTORY_AUTH = ("arduino", "password")
@@ -110,6 +112,39 @@ def relays(config, info):
     ]
 
 
+def fingerprints(flash, ram):
+    # ETags identify the source. These checksums describe the actual bytes read.
+    return {
+        key: f"{zlib.crc32(raw):08x}" if raw is not None else None
+        for key, raw in (("flash_crc32", flash), ("ram_crc32", ram))
+    }
+
+
+def channel_counts(ram):
+    counts = Counter(driver(spec) for spec in ram.get("items", {}).values())
+    return {
+        (
+            TYPES[t]
+            if t is not None and 0 <= t < len(TYPES)
+            else f"#{t}"
+            if t is not None
+            else "JSON"
+        ): n
+        for t, n in counts.most_common()
+    }
+
+
+def log_levels(info):
+    log = info.get("log")
+    if not isinstance(log, dict):
+        return None
+    if not all(type(log.get(k)) is int and 0 <= log[k] <= 9 for k in ("serial", "udp")):
+        return None
+    return {
+        k: log[k] for k in ("serial", "udp", "ready", "paused") if k in log and type(log[k]) is int
+    }
+
+
 @dataclass
 class Snapshot:
     info: dict
@@ -129,6 +164,7 @@ class Snapshot:
         saved = flash.get("items", {})
         channels = relays(ram, info) if "items" in ram else []
         return {
+            **fingerprints(self.flash, self.ram),
             **{
                 k: info.get(k)
                 for k in ("mac", "mpu", "fw", "etag", "saved_etag", "stored", "active")
@@ -201,7 +237,7 @@ async def connection(network, ip, port, mac):
         ) from None
 
 
-async def capture(network, ip, port, mac, auth, *, info_only=False):
+async def capture(network, ip, port, mac, auth, *, info_only=False, levels=False):
     async with connection(network, ip, port, mac) as (client, _):
 
         async def read(path, limit=262144):
@@ -241,6 +277,25 @@ async def capture(network, ip, port, mac, auth, *, info_only=False):
 
         before = await info()
         if info_only:
+            if levels and "log" not in before:
+                # Compatibility only for old API v1. Never keep or return the
+                # credential area of LHC3. A generated MAC may be blank on disk.
+                async with client.stream("GET", "/config.bin", auth=auth) as response:
+                    if response.status_code == 401:
+                        raise LoginRejected("Плата отклонила логин или пароль.", 403)
+                    if response.status_code == 200:
+                        async for header in response.aiter_raw(chunk_size=13):
+                            if (
+                                len(header) == 13
+                                and header[:4] == b"LHC3"
+                                and header[4:10] in (bytes.fromhex(mac), bytes(6), b"\xff" * 6)
+                            ):
+                                before["log"] = {
+                                    "serial": header[12] & 15,
+                                    "udp": header[12] >> 4,
+                                    "legacy": 1,
+                                }
+                            break
             return Snapshot(before, None, None)
         flash = await read("/config.json") if before["stored"] == "present" else None
         ram = await read("/ram/") if before["active"] else None
@@ -279,7 +334,7 @@ class ControllerAccess:
     def default(self):
         return self.verified and self.auth == self.factory
 
-    async def read(self, *, info_only=False, attempts=1):
+    async def read(self, *, info_only=False, attempts=1, levels=False):
         # A rejected login is the only reason to change credentials. Never try
         # another pair after a different MAC, malformed reply or transport error.
         candidates = list(
@@ -297,6 +352,7 @@ class ControllerAccess:
                             self.row["mac"],
                             candidates[0],
                             info_only=info_only,
+                            levels=levels,
                         )
                     except LoginRejected:
                         candidates.pop(0)
