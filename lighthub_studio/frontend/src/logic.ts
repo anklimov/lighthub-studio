@@ -45,14 +45,19 @@ export type Vertex = {
   id: string
   path: Path
   title: string
-  kind: 'input' | 'relay' | 'item' | 'missing'
+  kind: 'input' | 'relay' | 'item' | 'missing' | 'sensor' | 'branch'
   pin?: number
   pins?: number[]
   description: string
   events: string[]
+  outputs?: Record<string, Path>
+  emits?: string[]
   position: Point
 }
 export type Wire = {
+  role: 'command' | 'measure' | 'group' | 'feedback' | 'branch' | 'output' | 'reference'
+  ref?: Path
+  reverse?: string
   id: string
   source: string
   target: string
@@ -139,6 +144,8 @@ export function connect(text: string, path: Path, target: string, command: strin
   return replaceRaw(text, path, `[${raw(text, path)}, ${JSON.stringify(next)}]`)
 }
 export function editWire(text: string, wire: Wire, target: string, command: string) {
+  if (wire.role === 'branch') throw Error('Выберите клавишу для изменения диапазона.')
+  if (wire.ref) return patch(text, wire.ref, target)
   const { path } = wire
   const was = wire.target.slice(5) + wire.suffix
   if (wire.stringAction) {
@@ -150,6 +157,7 @@ export function editWire(text: string, wire: Wire, target: string, command: stri
 export function removeWire(text: string, wire: Wire) {
   const { path } = wire
   if (wire.extra) throw Error('Действие содержит дополнительные поля. Измените его в JSON.')
+  if (wire.ref) return patch(text, wire.ref, undefined)
   if (typeof path.at(-1) === 'number') {
     const parent = path.slice(0, -1)
     if ((at(JSON.parse(text), parent) as unknown[]).length === 1)
@@ -157,6 +165,202 @@ export function removeWire(text: string, wire: Wire) {
   }
   // An empty string explicitly suppresses the default item action.
   return patch(text, path, wire.inherited && wire.order === undefined ? '' : undefined)
+}
+
+export function connectPort(text: string, source: Vertex, event: string, target: string, command: string) {
+  if (!source.events.includes(event)) throw Error('Выберите выход узла.')
+  const path = source.outputs?.[event]
+  if (!path) return connect(text, [...source.path, event], target, command)
+  const prev = at(JSON.parse(text), path)
+  if (event === 'Группа') {
+    if (!Array.isArray(prev)) throw Error('Проверьте состав группы.')
+    if (prev.includes(target)) throw Error('Канал уже в группе.')
+    return patch(text, [...path, prev.length], target)
+  }
+  const next = { item: event === 'Выход PID' ? target + '/set' : target }
+  if (prev === undefined || prev === null) return patch(text, path, next)
+  if (Array.isArray(prev)) return patch(text, [...path, prev.length], next)
+  if (!isObject(prev)) throw Error('Проверьте формат действия в JSON.')
+  if (!('item' in prev || 'act' in prev)) return patch(text, [...path, 'item'], next.item)
+  return replaceRaw(text, path, `[${raw(text, path)}, ${JSON.stringify(next)}]`)
+}
+
+export function setIntervalMap(text: string, path: Path, lo: number, hi: number) {
+  if (!Number.isInteger(lo) || !Number.isInteger(hi) || lo > hi) throw Error('Проверьте границы диапазона.')
+  const entries = at(JSON.parse(text), path.slice(0, -1))
+  const index = path.at(-1)!
+  if (entries !== undefined && !Array.isArray(entries) && !isObject(entries)) throw Error('Проверьте act.')
+  for (const [key, entry] of Object.entries(entries || {})) {
+    if (
+      key !== String(index) &&
+      isObject(entry) &&
+      Array.isArray(entry.map) &&
+      lo <= entry.map[1] &&
+      hi >= entry.map[0]
+    )
+      throw Error('Диапазоны клавиш пересекаются.')
+  }
+  if (entries === undefined) return patch(text, path.slice(0, -1), [{ map: [lo, hi] }])
+  if (at(entries, [index]) === undefined) return patch(text, path, { map: [lo, hi] })
+  return patch(text, [...path, 'map'], [lo, hi])
+}
+
+function children(value: unknown): [string | number, unknown][] {
+  if (Array.isArray(value)) return value.map((v, i) => [i, v])
+  return isObject(value) ? Object.entries(value) : []
+}
+
+function dependencies(doc: Obj, vertices: Vertex[], wires: Wire[]) {
+  for (const v of vertices) {
+    const data = at(doc, v.path)
+    function reference(
+      path: Path,
+      item: unknown,
+      event: string,
+      role: Wire['role'],
+      action?: unknown,
+      inherited = false,
+    ) {
+      if (typeof item !== 'string' || !item.split('/')[0]) return
+      const key = item.split('/')[0]
+      const obj = isObject(action) ? action : {}
+      const cmd = typeof action === 'string' ? action : obj.icmd
+      const reverse = typeof obj.irev === 'string' ? obj.irev : undefined
+      if (cmd === '' && !reverse) return
+      const command = role === 'command' && typeof cmd === 'string' && !!cmd
+      const arrayIndex = typeof path.at(-1) === 'number' ? Number(path.at(-1)) : undefined
+      wires.push({
+        id: `wire:${JSON.stringify(path)}`,
+        source: v.id,
+        target: `item:${key}`,
+        event,
+        path,
+        role,
+        command: command ? cmd : event,
+        reverse,
+        ref: command ? undefined : isObject(action) ? [...path, 'item'] : path,
+        suffix: item.slice(key.length),
+        stringAction: typeof action === 'string',
+        inherited,
+        order: command ? arrayIndex : undefined,
+        extra: command
+          ? Object.keys(obj).some((k) => !['item', 'icmd'].includes(k))
+          : role !== 'group' || isObject(action),
+      })
+    }
+    function visit(value: unknown, path: Path, event: string, role: Wire['role'], fallback?: unknown) {
+      if (Array.isArray(value)) {
+        value.forEach((entry, i) => visit(entry, [...path, i], event, role, fallback))
+      } else if (isObject(value)) {
+        if (typeof value.emit === 'string') (v.emits ??= []).push(value.emit)
+        if ('act' in value) {
+          visit(value.act, [...path, 'act'], event, role)
+          return
+        }
+        if ('item' in value || (fallback && (value.icmd || value.irev)))
+          reference(path, value.item ?? fallback, event, role, value, !('item' in value))
+        for (const [key, nested] of Object.entries(value)) {
+          if (key === 'item' || key.startsWith('@')) continue
+          if (isObject(nested) || Array.isArray(nested)) visit(nested, [...path, key], key || event, role)
+        }
+      } else if (typeof value === 'string' && fallback) reference(path, fallback, event, role, value, true)
+    }
+    if (v.kind === 'sensor') {
+      v.outputs = { Температура: v.path }
+      visit(data, v.path, 'Температура', 'measure')
+    } else if ((v.kind === 'branch' || v.kind === 'input') && isObject(data)) {
+      if (typeof data.emit === 'string') v.emits = [data.emit]
+      const start = wires.length
+      for (const event of v.events) {
+        const measure = ['temp', 'hum'].includes(event)
+        if (measure) (v.outputs ??= {})[event] = [...v.path, event]
+        visit(data[event], [...v.path, event], event, measure ? 'measure' : 'command', data.item)
+      }
+      if (
+        v.kind === 'input' &&
+        [64, 66].includes(Number(data.T)) &&
+        !children(data.act).some(
+          ([, child]) => isObject(child) && Array.isArray(child.map) && child.map.length === 2,
+        )
+      ) {
+        v.outputs = { Значение: [...v.path, 'act'] }
+        visit(data.act, [...v.path, 'act'], 'Значение', 'measure')
+      }
+      if (data.item && !wires.slice(start).some((w) => w.inherited)) {
+        const measure = [4, 5, 6, 7, 8, 16, 64, 66].includes(Number(data.T))
+        reference(
+          [...v.path, 'item'],
+          data.item,
+          measure ? 'Значение' : 'По умолчанию',
+          measure ? 'measure' : 'reference',
+        )
+      }
+    } else if (Array.isArray(data)) {
+      const type = driver(data),
+        arg = data[1],
+        path = [...v.path, 1]
+      if (type === 7 && Array.isArray(arg)) {
+        v.outputs = { Группа: path }
+        arg.forEach((entry, i) =>
+          typeof entry === 'string'
+            ? reference([...path, i], entry, 'Группа', 'group')
+            : visit(entry, [...path, i], 'Группа', 'group'),
+        )
+      } else if (type === 13 && Array.isArray(arg) && Array.isArray(arg[0])) {
+        v.outputs = { 'Выход PID': [...path, 1] }
+        if (arg.length > 1) v.outputs['Каскад'] = [...path, 2]
+        visit(arg[1], [...path, 1], 'Выход PID', 'output')
+        visit(arg[2], [...path, 2], 'Каскад', 'feedback')
+      } else if (type === 8 && typeof arg === 'string') reference(path, arg, 'Привод', 'reference')
+      else {
+        if (type === 9 && Array.isArray(arg)) reference([...path, 1], arg[1], 'Привод', 'reference')
+        visit(
+          arg,
+          path,
+          drivers[type] || 'item',
+          type === 14 ? 'measure' : type === 10 ? 'feedback' : 'reference',
+        )
+      }
+    }
+    for (const event of Object.keys(v.outputs || {})) if (!v.events.includes(event)) v.events.push(event)
+  }
+}
+
+export const nodeHeight = (v: Vertex) => 126 + v.events.length * 29 + (v.emits?.length ? 24 : 0)
+function arrange(vertices: Vertex[], wires: Wire[]) {
+  const depth = new Map<string, number>()
+  const outgoing = new Map<string, string[]>()
+  for (const w of wires) {
+    if (w.role === 'feedback') continue
+    const row = outgoing.get(w.source) || []
+    row.push(w.target)
+    outgoing.set(w.source, row)
+  }
+  function rank(id: string, limit = 8): number {
+    if (!limit) return 0
+    const known = depth.get(id)
+    if (known !== undefined) return known
+    depth.set(id, 0) // Break cycles through a panel or a nested group.
+    const result = Math.min(8, Math.max(0, ...(outgoing.get(id) || []).map((k) => rank(k, limit - 1) + 1)))
+    depth.set(id, result)
+    return result
+  }
+  const max = Math.max(0, ...vertices.map((v) => rank(v.id)))
+  const positions = new Map<string, number>()
+  const columnOf = (v: Vertex) =>
+    v.kind === 'input' || v.kind === 'sensor' ? 0 : v.kind === 'branch' ? 1 : max - rank(v.id)
+  const preferred = (v: Vertex) => positions.get(v.id) ?? Infinity
+  for (let column = 0; column <= max; column++) {
+    let y = 30
+    const list = vertices.filter((v) => columnOf(v) === column).sort((a, b) => preferred(a) - preferred(b))
+    for (const v of list) {
+      y = Math.max(y, positions.get(v.id) || 0)
+      v.position = { x: 36 + column * 363, y }
+      for (const to of outgoing.get(v.id) || [])
+        positions.set(to, Math.min(y, positions.get(to) ?? Infinity))
+      y += nodeHeight(v)
+    }
+  }
 }
 
 function checkTree(node: Ast) {
@@ -202,7 +406,6 @@ export function projectGraph(text: string, board?: Board, hardware: Hardware = {
   const vertices: Vertex[] = []
   const wires: Wire[] = []
   const issues: string[] = []
-  const targetRows = new Map<string, number>()
   const eventKeys = [
     'click',
     'dclick',
@@ -214,12 +417,14 @@ export function projectGraph(text: string, board?: Board, hardware: Hardware = {
     'scmd3',
     'lcmd2',
     'lcmd3',
+    'rpcmd',
+    'rpcmd2',
+    'rpcmd3',
     '+-',
     'temp',
     'hum',
   ]
   const duplicates = new Map<string, number>()
-  let y = 30
   for (const [key, input] of Object.entries(inputs)) {
     const data = isObject(input) ? input : {}
     const pins = data['#'] ?? (Array.isArray(inputs) ? undefined : Number(key))
@@ -231,16 +436,22 @@ export function projectGraph(text: string, board?: Board, hardware: Hardware = {
     const index = duplicates.get(anchor) || 0
     duplicates.set(anchor, index + 1)
     const id = anchor + ':' + index
-    const events = isObject(input)
-      ? eventKeys.filter(
-          (e, i) =>
-            i < 4 ||
-            e in data ||
-            (type === 32 && e === '+-') ||
-            ([4, 6].includes(type) && ['temp', 'hum'].includes(e)),
-        )
-      : []
+    const eventsOf = (data: Obj) =>
+      isObject(input)
+        ? eventKeys.filter(
+            (e, i) =>
+              i < 4 ||
+              e in data ||
+              (type === 32 && e === '+-') ||
+              ([4, 6].includes(type) && ['temp', 'hum'].includes(e)),
+          )
+        : []
     const title = pin == null ? `Вход ${key}` : `Вход ${pin}`
+    const analog = [64, 66].includes(type)
+    const branches = children(data.act).filter(
+      ([, entry]) => !analog || (isObject(entry) && Array.isArray(entry.map) && entry.map.length === 2),
+    )
+    const events = eventsOf(data).filter((e) => (!branches.length && !analog) || e in data)
     vertices.push({
       id,
       path,
@@ -252,82 +463,97 @@ export function projectGraph(text: string, board?: Board, hardware: Hardware = {
         : Array.isArray(pins)
           ? pins.slice(0, type === 32 ? 3 : 1).filter(Number.isInteger)
           : undefined,
-      description: `${inputTypes[type] || 'Вход'} · T=${type}${data.emit ? ' · emit' : ''}`,
+      description: `${branches.length ? 'Разветвитель' : inputTypes[type] || 'Вход'} · T=${type}`,
       events,
-      position: { x: 36, y },
+      position: { x: 36, y: 30 },
     })
-    for (const event of events) {
-      const value = data[event]
-      const actions = Array.isArray(value) ? value : [value]
-      actions.forEach((action, i) => {
-        const obj = isObject(action) ? action : {}
-        const item = obj.item ?? data.item
-        const cmd = typeof action === 'string' ? action : obj.icmd
-        if (typeof item !== 'string' || typeof cmd !== 'string' || !cmd) return
-        const key = item.split('/')[0]
-        const target = 'item:' + key
-        if (!targetRows.has(target)) targetRows.set(target, y + 20)
-        const actionPath = [...path, event, ...(Array.isArray(value) ? [i] : [])]
-        wires.push({
-          id: `wire:${id}:${event}:${i}`,
-          source: id,
-          target,
-          event,
-          path: actionPath,
-          command: cmd,
-          suffix: item.slice(key.length),
-          stringAction: typeof action === 'string',
-          inherited: !('item' in obj),
-          order: Array.isArray(value) ? i : undefined,
-          extra: Object.keys(obj).some((k) => !['item', 'icmd'].includes(k)),
-        })
+    for (const [k, branch] of branches) {
+      if (!isObject(branch)) continue
+      const target = `${id}:act:${k}`,
+        p = [...path, 'act', k]
+      const map = Array.isArray(branch.map) && branch.map.length === 2 ? branch.map : null
+      const label = map ? `${map[0]}…${map[1]}` : `act · ${k}`
+      const branchEvents = eventsOf(branch)
+      if (map)
+        for (const e of ['tclick', 'lcmd', 'rpcmd', 'rpcmd2', 'rpcmd3'])
+          if (!branchEvents.includes(e)) branchEvents.push(e)
+      vertices.push({
+        id: target,
+        path: p,
+        title: `${pin ?? key} · ${label}`,
+        kind: 'branch',
+        description: map ? 'Клавиша · диапазон ADC' : 'Действие входа',
+        events: branchEvents,
+        position: { x: 0, y: 0 },
+      })
+      wires.push({
+        id: `branch:${target}`,
+        source: id,
+        target,
+        role: 'branch',
+        event: map ? 'map' : 'act',
+        path: map ? [...p, 'map'] : p,
+        command: label,
+        suffix: '',
+        extra: true,
+        inherited: false,
+        stringAction: false,
       })
     }
-    y += 116 + events.length * 29
   }
-  const names = [...new Set([...targetRows.keys(), ...Object.keys(items).map((k) => 'item:' + k)])]
-  let previous = -110,
-    free = 0
-  for (const id of names) {
-    const key = id.slice(5),
-      item = items[key]
+  for (const [k, value] of children(doc.ow)) {
+    const first = Array.isArray(value) ? value[0] : value
+    const label = isObject(first) && typeof first.emit === 'string' ? first.emit : k
+    vertices.push({
+      id: `ow:${k}`,
+      path: ['ow', k],
+      kind: 'sensor',
+      title: `1-Wire · ${label}`,
+      description: String(k),
+      events: [],
+      position: { x: 0, y: 0 },
+    })
+  }
+  for (const [key, item] of Object.entries(items)) {
+    const id = 'item:' + key
     const type = driver(item)
     const relay = type === 6
-    const missing = !Object.hasOwn(items, key)
     const arg = Array.isArray(item) ? item[1] : undefined
-    const pins = [3, 6, 16].includes(type)
+    const pins = [3, 5, 6, 16].includes(type)
       ? (Array.isArray(arg) ? arg.slice(0, type === 3 ? arg.length : 1) : [arg]).filter(Number.isInteger)
       : []
     const pin = pins[0]
-    const row = targetRows.get(id)
-    if (row != null) previous = Math.max(row, previous + 130)
-    const position =
-      row != null
-        ? { x: 430, y: previous }
-        : {
-            x:
-              (targetRows.size ? 685 : vertices.some((v) => v.kind === 'input') ? 410 : 36) +
-              (free % 3) * 250,
-            y: 30 + Math.floor(free++ / 3) * 130,
-          }
     vertices.push({
       id,
       title: key,
       path: ['items', key],
-      kind: missing ? 'missing' : relay ? 'relay' : 'item',
+      kind: relay ? 'relay' : 'item',
       pin,
       pins,
-      description: missing
-        ? 'Нет такого item'
-        : relay
-          ? 'Реле · тип 6'
-          : `${drivers[type] || 'Драйвер'} · ${type < 0 ? 'JSON' : type}`,
+      description: relay ? 'Реле · тип 6' : `${drivers[type] || 'Драйвер'} · ${type < 0 ? 'JSON' : type}`,
       events: [],
-      position,
+      position: { x: 0, y: 0 },
     })
-    if (missing) issues.push(`Не найден канал «${key}»`)
     if (relay && (pin == null || pin === 0)) issues.push(`У реле ${key} нет корректного пина`)
   }
+  dependencies(doc, vertices, wires)
+  const ids = new Set(vertices.map((v) => v.id))
+  for (const { target } of wires) {
+    if (ids.has(target)) continue
+    const key = target.slice(5)
+    vertices.push({
+      id: target,
+      title: key,
+      path: ['items', key],
+      kind: 'missing',
+      description: 'Нет такого item',
+      events: [],
+      position: { x: 0, y: 0 },
+    })
+    issues.push(`Не найден канал «${key}»`)
+    ids.add(target)
+  }
+  arrange(vertices, wires)
   const occupied = new Map<number, string>()
   for (const v of vertices) {
     for (const pin of v.pins ?? (v.pin == null ? [] : [v.pin])) {

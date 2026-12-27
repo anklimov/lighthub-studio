@@ -11,6 +11,16 @@ from . import StudioError
 from .channels import DEFAULTS, driver
 from .network import valid_mac
 
+FACTORY_AUTH = ("arduino", "password")
+
+
+class ReadingChanged(StudioError):
+    """Provisioning or boot was still in progress at the time of capture."""
+
+
+class LoginRejected(StudioError):
+    """The identified controller explicitly returned HTTP 401."""
+
 
 def unique(pairs):
     result = dict(pairs)
@@ -159,8 +169,24 @@ async def connection(network, ip, port, mac):
                 except ValueError:
                     query = {}
                 actual = query.get("mac", [""])[0].upper()
+                # Some Due builds return a bare 301 after loading a large file.
+                # Require a fresh identity on the same endpoint before Basic Auth.
+                if (
+                    mac
+                    and response.status_code == 301
+                    and not response.headers.get("location")
+                    and local
+                ):
+                    try:
+                        matches = [
+                            d for d in await network.scan() if d["ip"] == ip and d["port"] == port
+                        ]
+                    except OSError:
+                        matches = []
+                    if len(matches) == 1:
+                        actual = matches[0]["mac"]
                 if response.status_code != 301 or not valid_mac(actual):
-                    raise StudioError("Не найден ответ LightHub. Проверьте адрес и порт.")
+                    raise ReadingChanged("Не найден ответ LightHub. Проверьте адрес и порт.")
                 if mac and actual != mac:
                     raise StudioError("По этому адресу другой MAC. Сверьте устройство.", 409)
                 name = query.get("name", ["LightHub"])[0][:63]
@@ -177,7 +203,7 @@ async def capture(network, ip, port, mac, auth):
         async def read(path, limit=262144):
             async with client.stream("GET", path, auth=auth) as response:
                 if response.status_code == 401:
-                    raise StudioError("Плата отклонила логин или пароль.", 403)
+                    raise LoginRejected("Плата отклонила логин или пароль.", 403)
                 if response.status_code != 200:
                     raise StudioError(
                         f"Контроллер: {path} → HTTP {response.status_code}. Нужна прошивка API v1.",
@@ -206,12 +232,32 @@ async def capture(network, ip, port, mac, auth):
             ):
                 raise StudioError("Не удалось подтвердить MAC и версию API.", 409)
             if v.get("busy") != 0:
-                raise StudioError("Контроллер занят. Повторите чтение позже.", 409)
+                raise ReadingChanged("Контроллер занят. Повторите чтение позже.", 409)
             return v
 
         before = await info()
         flash = await read("/config.json") if before["stored"] == "present" else None
         ram = await read("/ram/") if before["active"] else None
         if before != await info():
-            raise StudioError("Во время чтения изменилась конфигурация. Повторите импорт.", 409)
+            raise ReadingChanged("Во время чтения изменилась конфигурация. Повторите импорт.", 409)
         return Snapshot(before, flash, ram)
+
+
+async def reconnect(network, ip, port, mac, auth, *, attempts=12):
+    """Only during re-adoption: retry a busy boot, or use factory login after a 401."""
+    deadline = asyncio.get_running_loop().time() + 40
+    for attempt in range(attempts):
+        try:
+            return await capture(network, ip, port, mac, auth), auth
+        except LoginRejected:
+            if auth == FACTORY_AUTH or attempt == attempts - 1:
+                raise
+            auth = FACTORY_AUTH
+        except StudioError as exc:
+            if (
+                (not isinstance(exc, ReadingChanged) and exc.status != 502)
+                or attempt == attempts - 1
+                or asyncio.get_running_loop().time() >= deadline
+            ):
+                raise
+            await asyncio.sleep(2)

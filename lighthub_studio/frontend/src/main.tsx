@@ -39,12 +39,12 @@ import {
 } from './api'
 import './style.css'
 import { ProjectPage, PasteJSON, type Summary } from './projects'
-import { actions, Settings, Template, Journal, encodeImage, type Action } from './operations'
+import { actions, Credentials, Settings, Template, Journal, encodeImage, type Action } from './operations'
 
 type Modal =
   | { kind: 'manual' | 'network' }
   | { kind: 'access'; target: Candidate; device?: Device; previous?: Summary }
-  | { kind: 'history' | 'forget' | 'delete' | 'logs'; device: Device }
+  | { kind: 'history' | 'forget' | 'delete' | 'logs' | 'readopt'; device: Device }
   | {
       kind: 'operate'
       device: Device
@@ -65,44 +65,6 @@ const pubLabel: Record<string, string> = {
 const errorText = (e: unknown) => (e instanceof Error ? e.message : 'Нет связи со Studio.')
 const spin = <LoaderCircle className="spin" />
 const board = <img className="board" src="./controller.svg" alt="" />
-
-function Credentials({ device, checkPending = false }: { device?: Device; checkPending?: boolean }) {
-  const known = Boolean(device?.remembered || (checkPending && device?.pending))
-  const [saved, setSaved] = useState(known)
-  return (
-    <>
-      {known && (
-        <label className="check">
-          <input
-            type="checkbox"
-            name="saved"
-            checked={saved}
-            onChange={(e) => setSaved(e.target.checked)}
-          />
-          Использовать сохранённый доступ
-        </label>
-      )}
-      {!saved && (
-        <div className="fields">
-          <label>
-            Логин
-            <input name="username" required defaultValue="arduino" maxLength={64} autoComplete="username" />
-          </label>
-          <label>
-            Пароль
-            <input
-              type="password"
-              name="password"
-              defaultValue="password"
-              maxLength={128}
-              autoComplete="current-password"
-            />
-          </label>
-        </div>
-      )}
-    </>
-  )
-}
 
 function Versions({ device }: { device: Device }) {
   const [list, setList] = useState<Snapshot[]>([])
@@ -266,6 +228,26 @@ function Dialog({
         </div>
       </>
     )
+  } else if (modal.kind === 'readopt') {
+    const d = modal.device
+    title = 'После перепрошивки · ' + d.name
+    action = 'Подключить заново'
+    body = (
+      <>
+        <p>
+          {address(d)} · {mac(d)}
+        </p>
+        <p>
+          Studio проверит MAC и MPU, попробует сохранённый доступ, а при отказе — заводской. Рабочий пароль
+          будет сохранён в зашифрованном виде.
+        </p>
+        <p>
+          Конфигурация с портала попадёт только в снимок. Чтобы вернуть свою версию, откройте проект и
+          нажмите «Отправить в контроллер».
+        </p>
+        <small>Если IP изменился, укажите новый адрес через «Указать адрес».</small>
+      </>
+    )
   } else if (modal.kind === 'delete') {
     title = 'Удалить контроллер?'
     danger = true
@@ -334,7 +316,7 @@ function Dialog({
     body = (
       <>
         <dl>
-          <dt>Studio 0.3.0</dt>
+          <dt>Studio 0.4.0</dt>
           <dd>{ctx?.dev ? 'Локальный запуск' : 'HA Ingress'}</dd>
           <dt>Интерфейс</dt>
           <dd>{ctx?.interfaces.join(', ') || 'не найден'}</dd>
@@ -571,31 +553,71 @@ function App() {
       const device = (await refresh()).find((d) => d.id === result.id)!
       if (result.default || (result.mqtt && !modal.device)) {
         setNotice(message)
-        setModal({ kind: 'operate', device, offer: { ...result, auth, message } })
+        setModal({
+          kind: 'operate',
+          device,
+          offer: {
+            ...result,
+            auth: device.remembered
+              ? { saved: true }
+              : result.default
+                ? { username: 'arduino', password: 'password' }
+                : auth,
+            message,
+          },
+        })
         return
       }
       if (result.project) setEdit({ id: result.project })
     } else if (modal.kind === 'delete') {
       await api(`devices/${modal.device.id}`, undefined, 'DELETE')
       message = 'Контроллер удалён из Studio.'
+    } else if (modal.kind === 'readopt') {
+      const result = await api<{ default: boolean; mqtt: boolean }>(
+        `devices/${modal.device.id}/readopt`,
+        {},
+      )
+      const device = (await refresh()).find((d) => d.id === modal.device.id)!
+      message = `Доступ подтверждён · ${device.snapshot.fw}. Снимок сохранён отдельно от проекта.`
+      if (result.default || result.mqtt) {
+        setModal({ kind: 'operate', device, offer: { ...result, message, auth: { saved: true } } })
+        return
+      }
     } else if (modal.kind === 'operate') {
       const { device, offer, project } = modal
       const file = data.get('file') as File | null
-      const result = await api<{ message: string }>(`devices/${device.id}/operate`, {
-        ...(offer?.auth || auth),
-        snapshot: device.snapshot.id,
-        action: values.action,
-        new_password: values.new_password,
-        serial: values.serial,
-        udp: values.udp,
-        server: values.server,
-        origin: values.origin,
-        project: project?.id,
-        revision: project?.baseline,
-        image: file ? await encodeImage(file) : undefined,
-        mpu: device.snapshot.mpu,
-      })
+      const result = await api<{ message: string; default?: boolean; mqtt?: boolean }>(
+        `devices/${device.id}/operate`,
+        {
+          ...(offer?.auth || auth),
+          snapshot: device.snapshot.id,
+          action: values.action,
+          new_password: values.new_password,
+          serial: values.serial,
+          udp: values.udp,
+          server: values.server,
+          origin: values.origin,
+          project: project?.id,
+          revision: project?.baseline,
+          image: file ? await encodeImage(file) : undefined,
+          mpu: device.snapshot.mpu,
+        },
+      )
       message = result.message
+      if (values.action === 'firmware' && (result.default || result.mqtt)) {
+        const updated = (await refresh()).find((d) => d.id === device.id)!
+        setModal({
+          kind: 'operate',
+          device: updated,
+          offer: {
+            message,
+            default: !!result.default,
+            mqtt: !!result.mqtt,
+            auth: updated.remembered ? { saved: true } : auth,
+          },
+        })
+        return
+      }
       if (offer?.default && offer.mqtt) {
         const updated = (await refresh()).find((d) => d.id === device.id)!
         const changed = values.action === 'otapwd'
@@ -806,6 +828,10 @@ function App() {
                     <button onClick={() => access(d)}>
                       <Database />
                       Свойства и снимок
+                    </button>
+                    <button onClick={() => setModal({ kind: 'readopt', device: d })}>
+                      <RefreshCw />
+                      После перепрошивки
                     </button>
                     <button onClick={() => setModal({ kind: 'history', device: d })}>
                       <History />

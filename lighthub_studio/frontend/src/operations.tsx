@@ -15,6 +15,44 @@ export const actions = {
 }
 export type Action = keyof typeof actions
 
+export function Credentials({ device, checkPending = false }: { device?: Device; checkPending?: boolean }) {
+  const known = Boolean(device?.remembered || (checkPending && device?.pending))
+  const [saved, setSaved] = useState(known)
+  return (
+    <>
+      {known && (
+        <label className="check">
+          <input
+            type="checkbox"
+            name="saved"
+            checked={saved}
+            onChange={(e) => setSaved(e.target.checked)}
+          />
+          Использовать сохранённый доступ
+        </label>
+      )}
+      {!saved && (
+        <div className="fields">
+          <label>
+            Логин
+            <input name="username" required defaultValue="arduino" maxLength={64} autoComplete="username" />
+          </label>
+          <label>
+            Пароль
+            <input
+              type="password"
+              name="password"
+              defaultValue="password"
+              maxLength={128}
+              autoComplete="current-password"
+            />
+          </label>
+        </div>
+      )}
+    </>
+  )
+}
+
 function generate() {
   const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-'
   return Array.from(crypto.getRandomValues(new Uint8Array(15)), (b) => alphabet[b % 64]).join('')

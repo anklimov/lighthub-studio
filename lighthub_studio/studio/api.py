@@ -13,7 +13,14 @@ from fastapi.staticfiles import StaticFiles
 from lighthub_core import StudioError
 from lighthub_core.broker import Broker
 from lighthub_core.channels import TEMPLATES, render
-from lighthub_core.controller import capture, channels, connection, decode
+from lighthub_core.controller import (
+    FACTORY_AUTH,
+    capture,
+    channels,
+    connection,
+    decode,
+    reconnect,
+)
 from lighthub_core.maintenance import maintain, portal
 from lighthub_core.network import Network
 from lighthub_core.projects import BOARDS, Projects
@@ -74,7 +81,18 @@ class Publish(Access, Selection):
 
 class Operation(Access):
     snapshot: str
-    action: Literal["reboot", "load", "get", "log", "pwd", "otapwd", "push", "restore", "firmware"]
+    action: Literal[
+        "reboot",
+        "load",
+        "get",
+        "log",
+        "pwd",
+        "otapwd",
+        "push",
+        "deploy",
+        "restore",
+        "firmware",
+    ]
     new_password: SecretStr = SecretStr("")
     serial: int = Field(default=7, ge=0, le=9)
     udp: int = Field(default=0, ge=0, le=9)
@@ -126,7 +144,9 @@ def create_app(path, options, dev=False):
     ha = HomeAssistant(options)
     broker = Broker(store, options, ha)
     logs = Logs()
-    portal_url = options.get("portal_url", "http://lighub.com/cnf")
+    portal_url = options.get("portal_url", "").rstrip("/")
+    if portal_url in ("", "http://lighub.com/cnf"):
+        portal_url = "http://lazyhome.ru/cnf"
     operations = asyncio.Lock()
     transfers = asyncio.Lock()
     scan_task = None
@@ -255,7 +275,10 @@ def create_app(path, options, dev=False):
 
     @app.post("/api/v1/probes")
     async def probe(target: Address):
-        async with connection(network, target.ip, target.port, target.mac) as (_, identity):
+        async with connection(network, target.ip, target.port, target.mac) as (
+            _,
+            identity,
+        ):
             return identity
 
     @app.post("/api/v1/devices/{mac}/adopt")
@@ -268,7 +291,10 @@ def create_app(path, options, dev=False):
             pending = store.pending(row["id"]) if row else None
             auth = pending if pending and data.saved else data.credentials(store, row)
             ip = await network.manual(data.ip)
-            snap = await capture(network, ip, data.port, mac, auth)
+            if existing and (data.saved or auth == FACTORY_AUTH):
+                snap, auth = await reconnect(network, ip, data.port, mac, auth)
+            else:
+                snap = await capture(network, ip, data.port, mac, auth)
             if existing and existing["snapshot"]["mpu"] != snap.info["mpu"]:
                 raise StudioError("Устройство с этим MAC имеет другой MPU.", 409)
             if data.source == "portal":
@@ -276,13 +302,17 @@ def create_app(path, options, dev=False):
             if data.source == "file":
                 decode(data.text or "")
             device = store.save(
-                snap, data.name, ip, data.port, auth if data.remember or auth == pending else None
+                snap,
+                data.name,
+                ip,
+                data.port,
+                auth if data.remember or auth == pending else None,
             )
-            if pending and auth == pending:
-                store.set_credentials(device, auth)
+            if pending and (auth == pending or auth == FACTORY_AUTH):
+                store.set_credentials(device, auth if data.remember or auth == pending else None)
             result = {
                 "id": device,
-                "default": auth == ("arduino", "password"),
+                "default": auth == FACTORY_AUTH,
                 "mqtt": bool(ha.mqtt_password(snap)),
             }
             if data.source:
@@ -299,6 +329,24 @@ def create_app(path, options, dev=False):
                 except StudioError as exc:
                     result["warning"] = "Снимок сохранён, проект не импортирован: " + exc.message
             return result
+
+    @app.post("/api/v1/devices/{device}/readopt")
+    async def readopt(device: str):
+        async with operations:
+            row = store.get(device)
+            prev = store.snapshot(device)
+            auth = store.pending(device) or (
+                store.credentials(row) if row["auth"] else FACTORY_AUTH
+            )
+            snap, auth = await reconnect(network, row["ip"], row["port"], row["mac"], auth)
+            if snap.info["mpu"] != prev.info["mpu"]:
+                raise StudioError("MPU не совпадает. Проверьте устройство.", 409)
+            store.save(snap, row["name"], row["ip"], row["port"], auth)
+            store.set_credentials(device, auth)
+            return {
+                "default": auth == FACTORY_AUTH,
+                "mqtt": bool(ha.mqtt_password(snap)),
+            }
 
     @app.delete("/api/v1/devices/{device}")
     async def delete(device: str):
@@ -318,7 +366,15 @@ def create_app(path, options, dev=False):
                 image = base64.b64decode(data.image, validate=True)
             except ValueError:
                 raise StudioError("Неверный формат образа.") from None
-            return {"message": await maintain(store, projects, network, ha, row, auth, data, image)}
+            message = await maintain(store, projects, network, ha, row, auth, data, image)
+            result = {"message": message}
+            if data.action == "firmware":
+                updated = store.get(device)
+                result.update(
+                    default=bool(updated["auth"]) and store.credentials(updated) == FACTORY_AUTH,
+                    mqtt=bool(ha.mqtt_password(store.snapshot(device))),
+                )
+            return result
 
     @app.get("/api/v1/devices/{device}/snapshots")
     async def history(device: str):
@@ -334,7 +390,10 @@ def create_app(path, options, dev=False):
     def selected(device, data):
         snap = store.snapshot(device)
         channel = (
-            next((c for c in channels(decode(snap.ram), snap.info) if c["key"] == data.key), None)
+            next(
+                (c for c in channels(decode(snap.ram), snap.info) if c["key"] == data.key),
+                None,
+            )
             if snap.ram
             else None
         )
@@ -370,10 +429,17 @@ def create_app(path, options, dev=False):
                 or any(now[k] != last[k] for k in ("etag", "mpu", "fw"))
             ):
                 raise StudioError(
-                    "Ревизия или параметры канала изменились. Сделайте новый снимок.", 409
+                    "Ревизия или параметры канала изменились. Сделайте новый снимок.",
+                    409,
                 )
             await broker.publish(
-                row, now, relay, data.name, data.template, data.subpath, data.allow_manual
+                row,
+                now,
+                relay,
+                data.name,
+                data.template,
+                data.subpath,
+                data.allow_manual,
             )
 
     @app.delete("/api/v1/devices/{device}/publications/{key}")
@@ -383,7 +449,9 @@ def create_app(path, options, dev=False):
     app.mount(
         "/",
         StaticFiles(
-            directory=Path(__file__).parents[1] / "frontend/dist", html=True, check_dir=False
+            directory=Path(__file__).parents[1] / "frontend/dist",
+            html=True,
+            check_dir=False,
         ),
     )
     return app

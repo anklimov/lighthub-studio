@@ -80,6 +80,41 @@ def test_local_segments():
             net.route(ip)
 
 
+def test_missing_redirect_requires_fresh_mdns_identity(monkeypatch):
+    seen = []
+    found = []
+
+    def board(request):
+        seen.append(request.url.path)
+        if request.url.path == "/":
+            assert "authorization" not in request.headers
+            return httpx.Response(301)
+        data = {
+            "/api/v1/info": json.dumps(INFO).encode(),
+            "/config.json": FLASH,
+            "/ram/": RAM,
+        }
+        return httpx.Response(200, stream=httpx.ByteStream(data[request.url.path]))
+
+    async def scan(self):
+        return found
+
+    monkeypatch.setattr(Network, "scan", scan)
+    monkeypatch.setattr(Network, "route", lambda self, ip: "192.168.10.1")
+    monkeypatch.setattr(httpx, "AsyncHTTPTransport", lambda **kwargs: httpx.MockTransport(board))
+    for endpoint in [
+        (IP, 80, "DE0000000000"),
+        (IP, 81, MAC),
+        ("192.168.10.42", 80, MAC),
+    ]:
+        found[:] = [dict(zip(("ip", "port", "mac"), endpoint, strict=True))]
+        with pytest.raises(StudioError):
+            asyncio.run(capture(Network(), IP, 80, MAC, ("a", "b")))
+    assert seen == ["/"] * 3
+    found[:] = [{"ip": IP, "port": 80, "mac": MAC}]
+    assert asyncio.run(capture(Network(), IP, 80, MAC, ("a", "b"))).flash == FLASH
+
+
 def test_ingress_and_import(tmp_path, monkeypatch):
     calls = []
 
@@ -89,10 +124,15 @@ def test_ingress_and_import(tmp_path, monkeypatch):
         if request.url.path == "/":
             assert "authorization" not in request.headers
             return httpx.Response(
-                301, headers={"Location": f"http://external.invalid/?mac={MAC}&name=lamp"}
+                301,
+                headers={"Location": f"http://external.invalid/?mac={MAC}&name=lamp"},
             )
         assert "authorization" in request.headers
-        data = {"/api/v1/info": json.dumps(INFO).encode(), "/config.json": FLASH, "/ram/": RAM}
+        data = {
+            "/api/v1/info": json.dumps(INFO).encode(),
+            "/config.json": FLASH,
+            "/ram/": RAM,
+        }
         return httpx.Response(200, stream=httpx.ByteStream(data[request.url.path]))
 
     monkeypatch.setattr(Network, "route", lambda self, ip: "192.168.10.1")
@@ -128,7 +168,13 @@ def test_ingress_and_import(tmp_path, monkeypatch):
                 assert bad.status_code == 422 and "http-private" not in bad.text
                 response = await client.post(path, json=form)
                 assert response.status_code == 200
-                assert calls == ["/", "/api/v1/info", "/config.json", "/ram/", "/api/v1/info"]
+                assert calls == [
+                    "/",
+                    "/api/v1/info",
+                    "/config.json",
+                    "/ram/",
+                    "/api/v1/info",
+                ]
                 result = await client.get("devices")
                 assert "private" not in result.text and "opaque" not in result.text
                 device = result.json()[0]

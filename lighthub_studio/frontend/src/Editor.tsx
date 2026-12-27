@@ -14,9 +14,11 @@ import {
   MousePointerClick,
   Redo2,
   Save,
+  Send,
   Undo2,
 } from 'lucide-react'
-import { api, date } from './api'
+import { api, date, address, mac, type Device } from './api'
+import { Credentials } from './operations'
 import { sources, type Project, type DocumentState } from './projects'
 import Canvas from './Canvas'
 import {
@@ -30,7 +32,8 @@ import {
   isObject,
   boardOf,
   changeInputPin,
-  connect,
+  connectPort,
+  setIntervalMap,
   editWire,
   moveAction,
   patch,
@@ -65,7 +68,7 @@ const examples = [
   '1',
   '[7,8]',
   '[9,10,11,0,255,30000]',
-  '[1,0.05,0,1,60,0,0,255]',
+  '[[500,100,10800,50,200,200,30],{"item":"heat/set"}]',
   '[96,"template",{}]',
   '{"baud":9600}',
   '[22,60]',
@@ -181,6 +184,10 @@ export default function Editor({
   const [selected, setSelected] = useState<string>()
   const [focus, setFocus] = useState<{ id: string }>()
   const [busy, setBusy] = useState(false)
+  const [devices, setDevices] = useState<Device[]>([])
+  const [destination, setDestination] = useState('')
+  const targetDevice = devices.find((d) => d.id === destination)
+  const deployment = useRef<HTMLDialogElement>(null)
   const [message, setMessage] = useState('')
   const [error, setError] = useState('')
   const [selection, setSelection] = useState<{ anchor: number; head: number }>()
@@ -267,6 +274,59 @@ export default function Editor({
       setError((e as Error).message)
     }
   }
+  async function persist(approve: boolean) {
+    const next = await api<Project>(
+      'projects/' + project.id,
+      { ...current, revision: project.revision, approve },
+      'PUT',
+    )
+    setProject(next)
+    setHistory(history.map((s, i) => (i === index ? stateOf(next) : s)))
+    return next
+  }
+  async function prepareDeployment() {
+    setBusy(true)
+    setMessage('')
+    setError('')
+    try {
+      const list = (await api<Device[]>('devices')).filter(
+        (d) => !project.device || d.id === project.device,
+      )
+      setDevices(list)
+      setDestination(project.device || '')
+      deployment.current?.showModal()
+    } catch (e) {
+      setError((e as Error).message)
+    } finally {
+      setBusy(false)
+    }
+  }
+  async function deploy(e: FormEvent<HTMLFormElement>) {
+    e.preventDefault()
+    if (!targetDevice || locked) return
+    const data = new FormData(e.currentTarget)
+    setBusy(true)
+    setError('')
+    try {
+      const version = dirty ? await persist(false) : project
+      const result = await api<{ message: string }>(`devices/${targetDevice.id}/operate`, {
+        action: 'deploy',
+        project: version.id,
+        revision: version.revision,
+        snapshot: targetDevice.snapshot.id,
+        saved: data.has('saved'),
+        username: data.get('username') || '',
+        password: data.get('password') || '',
+      })
+      setMessage(`${targetDevice.name} · версия ${version.revision} применена. ${result.message}`)
+    } catch (e) {
+      setError((e as Error).message)
+    } finally {
+      deployment.current?.close()
+      setDevices([])
+      setBusy(false)
+    }
+  }
   async function save(approve = false) {
     if (locked) return
     if (
@@ -280,13 +340,7 @@ export default function Editor({
     setError('')
     setMessage('')
     try {
-      const next = await api<Project>(
-        'projects/' + project.id,
-        { ...current, revision: project.revision, approve },
-        'PUT',
-      )
-      setProject(next)
-      setHistory(history.map((s, i) => (i === index ? stateOf(next) : s)))
+      const next = await persist(approve)
       setMessage(approve ? `Утверждён эталон ${next.revision}` : 'Черновик сохранён')
     } catch (e) {
       setError((e as Error).message)
@@ -348,6 +402,20 @@ export default function Editor({
     )
   const targets = graph.vertices.filter((v) => v.kind === 'relay' || v.kind === 'item')
   const spec = vertex ? at(graph.doc, vertex.path) : undefined
+  const titleOf = (id: string) => graph.vertices.find((v) => v.id === id)?.title || id
+  const interval =
+    vertex?.kind === 'branch' && isObject(spec) && Array.isArray(spec.map) && spec.map.length === 2
+      ? spec.map
+      : null
+  const canSplit =
+    vertex?.kind === 'input' &&
+    isObject(spec) &&
+    [0, 1, 2, 3, 7].includes(Number(spec.T ?? 0)) &&
+    (spec.act === undefined || Array.isArray(spec.act))
+  const keys =
+    vertex?.kind === 'input'
+      ? graph.vertices.filter((v) => v.kind === 'branch' && v.path[1] === vertex.path[1])
+      : []
   function drop(index: number, point?: Point) {
     const row = board?.pins[index]
     if (
@@ -405,6 +473,23 @@ export default function Editor({
     const data = new FormData(e.currentTarget)
     const pin = Number(data.get('pin'))
     const key = String(data.get('key') || '').trim()
+    if (data.has('rom')) {
+      const rom = String(data.get('rom')).toUpperCase()
+      operate(() => {
+        const ow = graph!.doc.ow
+        if (ow !== undefined && !isObject(ow)) throw Error('Проверьте раздел ow в JSON.')
+        if (Object.keys(ow || {}).some((k) => k.toUpperCase() === rom))
+          throw Error('Такой датчик уже существует.')
+        const emit = String(data.get('emit') || '')
+        const updated = patch(text, ['ow', rom], emit ? { emit } : {})
+        if (mode === 'json') setMode('graph')
+        setSelected('ow:' + rom)
+        setPanel('inspect')
+        setFocus({ id: 'ow:' + rom })
+        return updated
+      })
+      return
+    }
     const input = panel === 'input'
     if (
       input &&
@@ -456,7 +541,8 @@ export default function Editor({
     const v = graph!.vertices.find((n) => n.id === id)
     if (!v || !targets.some((t) => t.id === target)) return
     operate(() => {
-      const updated = connect(text, [...v.path, event], target.slice(5), cmd)
+      if (id === target) throw Error('Нельзя замкнуть канал на себя.')
+      const updated = connectPort(text, v, event, target.slice(5), cmd)
       const w = projectGraph(updated)
         .wires.filter((w) => w.source === id && w.event === event)
         .at(-1)
@@ -472,6 +558,18 @@ export default function Editor({
     choose()
   }
   function actionForm(w: Wire) {
+    if (w.role === 'branch')
+      return (
+        <>
+          <h3>
+            {titleOf(w.source)} → {w.command}
+          </h3>
+          <button onClick={() => choose(w.target, true)}>Открыть клавишу</button>
+          <button className="secondary" onClick={() => show(w.path)}>
+            Показать в JSON
+          </button>
+        </>
+      )
     const siblings = w.order == null ? [] : (at(graph!.doc, w.path.slice(0, -1)) as unknown[])
     const destination = w.target.slice(5) + w.suffix
     return (
@@ -491,6 +589,12 @@ export default function Editor({
         }}
       >
         <h3>Связь · {w.event}</h3>
+        <button type="button" className="pin-row" onClick={() => choose(w.source, true)}>
+          Из: {titleOf(w.source)}
+        </button>
+        <button type="button" className="pin-row" onClick={() => choose(w.target, true)}>
+          В: {titleOf(w.target)}
+        </button>
         <label>
           Канал
           <select name="target" defaultValue={w.target.slice(5)}>
@@ -508,7 +612,8 @@ export default function Editor({
           Суффикс
           <input name="suffix" defaultValue={w.suffix} placeholder="/cmd" />
         </label>
-        <Command value={w.command} />
+        {!w.ref && <Command value={w.command} />}
+        {w.reverse && <p>Обратная команда · {w.reverse}</p>}
         <button>Изменить связь</button>
         {w.order !== undefined && (
           <div className="sources">
@@ -540,7 +645,7 @@ export default function Editor({
           Показать в JSON
         </button>
         {w.extra ? (
-          <p>Есть дополнительные поля. Для удаления откройте JSON.</p>
+          <p>Для удаления этого действия откройте JSON.</p>
         ) : (
           <button
             type="button"
@@ -619,6 +724,9 @@ export default function Editor({
             <Save />
             Сохранить
           </button>
+          <button disabled={locked} onClick={prepareDeployment}>
+            <Send /> Отправить в контроллер
+          </button>
         </div>
       </div>
       <div className="palette">
@@ -693,50 +801,68 @@ export default function Editor({
         <aside>
           <fieldset disabled={locked && panel !== 'versions'}>
             {panel === 'input' || panel === 'relay' ? (
-              <form key={panel} onSubmit={add}>
-                <h3>{panel === 'input' ? 'Добавить вход' : 'Добавить канал'}</h3>
-                {panel === 'relay' && (
-                  <>
-                    <label>
-                      Имя item
-                      <input
-                        name="key"
-                        pattern="[A-Za-z0-9_]+"
-                        maxLength={40}
-                        required
-                        placeholder="door"
-                      />
-                    </label>
-                    <DriverFields />
-                  </>
-                )}
+              <>
+                <form key={panel} onSubmit={add}>
+                  <h3>{panel === 'input' ? 'Добавить вход' : 'Добавить канал'}</h3>
+                  {panel === 'relay' && (
+                    <>
+                      <label>
+                        Имя item
+                        <input
+                          name="key"
+                          pattern="[A-Za-z0-9_]+"
+                          maxLength={40}
+                          required
+                          placeholder="door"
+                        />
+                      </label>
+                      <DriverFields />
+                    </>
+                  )}
+                  {panel === 'input' && (
+                    <>
+                      <InputFields />
+                      <label>
+                        Пин или номер входа
+                        <input
+                          required
+                          name="pin"
+                          type="number"
+                          min={0}
+                          max={255}
+                          list="pin-options"
+                          placeholder="42"
+                        />
+                      </label>
+                      <datalist id="pin-options">
+                        {board?.evidence === 'published' &&
+                          pins.map((p) => (
+                            <option key={p[0]} value={p[1]!}>
+                              {p[0]} · {p[3]}
+                            </option>
+                          ))}
+                      </datalist>
+                    </>
+                  )}
+                  <button>Добавить</button>
+                </form>
                 {panel === 'input' && (
-                  <>
-                    <InputFields />
-                    <label>
-                      Пин или номер входа
-                      <input
-                        required
-                        name="pin"
-                        type="number"
-                        min={0}
-                        max={255}
-                        list="pin-options"
-                        placeholder="42"
-                      />
-                    </label>
-                    <datalist id="pin-options">
-                      {board?.evidence === 'published' &&
-                        pins.map((p) => (
-                          <option key={p[0]} value={p[1]!}>
-                            {p[0]} · {p[3]}
-                          </option>
-                        ))}
-                    </datalist>
-                  </>
+                  <details>
+                    <summary>Датчик 1-Wire</summary>
+                    <form onSubmit={add}>
+                      <label>
+                        ROM · 16 шестнадцатеричных цифр
+                        <input name="rom" required pattern="[0-9a-fA-F]{16}" maxLength={16} />
+                      </label>
+                      <label>
+                        Публикация emit
+                        <input name="emit" placeholder="Необязательно" />
+                      </label>
+                      <button>Добавить датчик</button>
+                    </form>
+                  </details>
                 )}
-                <button>Добавить</button>
-              </form>
+              </>
             ) : panel === 'board' ? (
               <>
                 <h3>Разъёмы {hw.mpu?.toUpperCase()}</h3>
@@ -868,6 +994,54 @@ export default function Editor({
                   {vertex.description}
                   {vertex.pin != null && ` · ${pinName(board, vertex.pin)}`}
                 </p>
+                {vertex.kind === 'input' &&
+                  isObject(spec) &&
+                  spec.act === undefined &&
+                  !spec.map &&
+                  [0, 2, 64, 66].includes(Number(spec.T ?? 0)) &&
+                  !spec.item &&
+                  !spec.emit &&
+                  !spec.can &&
+                  !vertex.events.some((event) => event in spec) && (
+                    <button
+                      className="secondary"
+                      onClick={() =>
+                        operate(() => {
+                          const button = patch(text, [...vertex.path, 'T'], 2)
+                          return patch(
+                            button,
+                            [...vertex.path, 'act'],
+                            [{ map: [128, 640] }, { map: [641, 1024] }],
+                          )
+                        })
+                      }
+                    >
+                      Effapel · 2 клавиши на ADC (T=2)
+                    </button>
+                  )}
+                {keys.length > 0 && (
+                  <div className="key-map">
+                    {keys.map((key) => {
+                      const range = at(graph.doc, [...key.path, 'map'])
+                      if (!Array.isArray(range) || range.length !== 2 || !range.every(Number.isFinite))
+                        return null
+                      const [lo, hi] = range
+                      return (
+                        <button key={key.id} className="pin-row" onClick={() => choose(key.id, true)}>
+                          {lo}…{hi}
+                          <span>
+                            <i
+                              style={{
+                                left: `${Math.max(0, lo / 10.24)}%`,
+                                width: `${Math.max(0, (hi - lo + 1) / 10.24)}%`,
+                              }}
+                            />
+                          </span>
+                        </button>
+                      )
+                    })}
+                  </div>
+                )}
                 {vertex.kind === 'input' && isObject(spec) && (
                   <form
                     key={vertex.id + JSON.stringify([spec.T, spec.emit])}
@@ -932,7 +1106,56 @@ export default function Editor({
                     <button className="secondary">Изменить пин</button>
                   </form>
                 )}
-                {vertex.kind === 'input' && vertex.events.length > 0 && (
+                {(interval || canSplit) && isObject(spec) && (
+                  <form
+                    key={vertex.id + JSON.stringify(interval)}
+                    onSubmit={(e) => {
+                      e.preventDefault()
+                      const form = e.currentTarget
+                      const values = new FormData(form)
+                      const path = interval
+                        ? vertex.path
+                        : [...vertex.path, 'act', Array.isArray(spec.act) ? spec.act.length : 0]
+                      operate(() => {
+                        const updated = setIntervalMap(
+                          text,
+                          path,
+                          Number(values.get('lo')),
+                          Number(values.get('hi')),
+                        )
+                        if (!interval) form.reset()
+                        return updated
+                      })
+                    }}
+                  >
+                    <label>
+                      {interval ? 'Диапазон клавиши' : 'Клавиша на аналоговом пине · Effapel'}
+                      <span className="fields">
+                        <input
+                          name="lo"
+                          type="number"
+                          aria-label="От"
+                          required
+                          placeholder="128"
+                          defaultValue={interval?.[0]}
+                        />
+                        <input
+                          name="hi"
+                          type="number"
+                          aria-label="До"
+                          required
+                          placeholder="640"
+                          defaultValue={interval?.[1]}
+                        />
+                      </span>
+                    </label>
+                    <small>Границы включительно. Например: 128…640 и 641…1024.</small>
+                    <button className="secondary">
+                      {interval ? 'Изменить диапазон' : 'Добавить клавишу'}
+                    </button>
+                  </form>
+                )}
+                {vertex.events.length > 0 && (
                   <form
                     key={vertex.id}
                     onSubmit={(e) => {
@@ -959,11 +1182,11 @@ export default function Editor({
                         ))}
                       </select>
                     </label>
-                    <Command />
+                    {vertex.events.some((event) => !vertex.outputs?.[event]) && <Command />}
                     <button disabled={!targets.length}>Связать</button>
                   </form>
                 )}
-                {vertex.kind !== 'input' && Array.isArray(spec) && spec.length > 1 && parsed.graph && (
+                {vertex.path[0] === 'items' && Array.isArray(spec) && spec.length > 1 && parsed.graph && (
                   <form
                     key={vertex.id + ':' + JSON.stringify(spec.slice(0, 2))}
                     onSubmit={(e) => {
@@ -988,12 +1211,16 @@ export default function Editor({
                     <button>Применить параметры</button>
                   </form>
                 )}
+                {!!vertex.emits?.length && <p>MQTT · {vertex.emits.join(', ')}</p>}
                 {graph.wires
                   .filter((w) => w.source === vertex.id || w.target === vertex.id)
                   .map((w) => (
                     <button key={w.id} className="pin-row" onClick={() => choose(w.id)}>
-                      {w.event} → {w.target.slice(5)}
-                      {w.suffix} · {w.command}
+                      {w.target === vertex.id ? `${titleOf(w.source)} → ` : ''}
+                      {w.event}
+                      {w.source === vertex.id ? ` → ${titleOf(w.target)}` : ''}
+                      {w.suffix}
+                      {w.command !== w.event && w.role !== 'branch' ? ` · ${w.command}` : ''}
                     </button>
                   ))}
                 {vertex.kind !== 'missing' && (
@@ -1010,8 +1237,17 @@ export default function Editor({
             ) : (
               <>
                 <h3>Инспектор</h3>
-                <p>Протяните линию от события входа к каналу. Выберите линию, чтобы задать команду.</p>
-                <p>На телефоне нажмите на вход и выберите канал в инспекторе.</p>
+                <p>
+                  Протяните линию от события, датчика, группы или PID к каналу. Нажмите на связь для
+                  настройки.
+                </p>
+                <p>Выберите узел → «Только связи узла», чтобы рассмотреть его входы и выходы.</p>
+                <p className="legend">
+                  <span>Команды и выходы</span>
+                  <span>Измерения</span>
+                  <span>Группы</span>
+                  <span>Обратная связь</span>
+                </p>
                 <p>Все разделы JSON доступны. Для замены пароля впишите значение вместо ⟪secret:…⟫.</p>
                 {Object.keys(graph.doc).map((key) => (
                   <button key={key} className="pin-row" onClick={() => show([key])}>
@@ -1035,6 +1271,68 @@ export default function Editor({
           `${graph.vertices.length} узлов · ${graph.wires.length} связей · ${graph.issues.length} замечаний`}
         <span>{busy ? 'Сохранение…' : dirty ? 'Есть изменения' : 'Сохранено в Studio'}</span>
       </div>
+      <dialog
+        aria-label="Отправить в контроллер"
+        ref={deployment}
+        onCancel={(e) => {
+          if (busy) e.preventDefault()
+        }}
+        onClose={() => setDevices([])}
+      >
+        <form onSubmit={deploy}>
+          <h2>Отправить в контроллер</h2>
+          <p>
+            {project.name} ·{' '}
+            {dirty ? 'изменения будут сохранены новой версией' : `версия ${project.revision}`}. Эталон
+            останется прежним.
+          </p>
+          {!devices.length ? (
+            <p>Подключите контроллер на главной странице Studio.</p>
+          ) : (
+            <label>
+              Контроллер
+              <select
+                required
+                value={destination}
+                disabled={busy || !!project.device}
+                onChange={(e) => setDestination(e.target.value)}
+              >
+                <option value="">Выберите плату</option>
+                {devices.map((d) => (
+                  <option key={d.id} value={d.id}>
+                    {d.name} · {address(d)}
+                  </option>
+                ))}
+              </select>
+            </label>
+          )}
+          {targetDevice && (
+            <>
+              <p>
+                {mac(targetDevice)} · {targetDevice.snapshot.mpu} · {targetDevice.snapshot.fw}
+              </p>
+              <Credentials key={targetDevice.id} device={targetDevice} />
+              <div className="note">
+                Studio сохранит снимок, заменит Flash, отключит автозагрузку с портала и активирует
+                конфигурацию. Состояние выходов может измениться.
+              </div>
+            </>
+          )}
+          <div className="actions">
+            <button
+              type="button"
+              className="secondary"
+              disabled={busy}
+              onClick={() => deployment.current?.close()}
+            >
+              Отмена
+            </button>
+            <button disabled={!targetDevice || locked}>
+              {busy ? 'Проверка и отправка…' : dirty ? 'Сохранить и отправить' : 'Отправить и применить'}
+            </button>
+          </div>
+        </form>
+      </dialog>
     </div>
   )
 }

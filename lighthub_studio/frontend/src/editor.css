@@ -69,6 +69,7 @@
 .workspace-actions {
   flex: 1;
   justify-content: flex-end;
+  white-space: nowrap;
 }
 .palette {
   padding-block: 7px;
@@ -172,9 +173,67 @@
     0 2px 3px #26446608;
   padding-bottom: 7px;
 }
-.block.input {
+.block.input,
+.block.sensor {
   --tone: #008772;
   --pale: #dbf8ef;
+}
+.block.branch {
+  --tone: #0185aa;
+  --pale: #e1f6fc;
+}
+.block .emits {
+  display: block;
+  padding: 0 12px 6px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  overflow: hidden;
+}
+.legend span {
+  display: block;
+  color: #386bb9;
+}
+.legend span:nth-child(2) {
+  color: #008672;
+}
+.legend span:nth-child(3) {
+  color: #7952ba;
+}
+.legend span:nth-child(4) {
+  color: #a66106;
+}
+.legend span::before {
+  content: '━ ';
+  font-weight: bold;
+}
+.legend span:last-child::before {
+  content: '┄ ';
+}
+.workspace aside .fields {
+  display: flex;
+  gap: 6px;
+}
+.workspace aside .fields input {
+  min-width: 0;
+}
+.key-map span {
+  background: #dce7f0;
+  display: block;
+  position: relative;
+  overflow: hidden;
+  height: 6px;
+  margin-top: 5px;
+  border-radius: 4px;
+}
+.key-map i {
+  position: absolute;
+  background: #0185aa;
+  height: 100%;
+}
+.logic-flow .react-flow__panel button.secondary {
+  background: white;
+  border: 1px solid var(--line);
+  font-size: 13px;
 }
 .block.item {
   --tone: #7150ba;
@@ -328,6 +387,28 @@
   .edit-area.split {
     grid-template-columns: minmax(0, 1fr);
     grid-template-rows: 1fr 1fr;
+  }
+}
+@media (max-width: 1060px) {
+  .workspace-bar {
+    flex-wrap: wrap;
+  }
+  .switch-mode {
+    order: 4;
+    flex-basis: 100%;
+  }
+  .switch-mode button {
+    flex: 1;
+  }
+}
+@media (max-width: 670px) {
+  .workspace-actions {
+    flex-basis: 100%;
+    flex-wrap: wrap;
+    justify-content: center;
+  }
+  .workspace-actions button {
+    padding-inline: 6px;
   }
 }
 @media (max-width: 720px) {

@@ -62,27 +62,15 @@ def check_baseline(doc, board, hardware):
     items = doc.get("items", {})
     for spec in items.values():
         code = driver(spec)
-        if code in (3, 6, 16):
+        if code in (3, 5, 6, 16):
             arg = spec[1] if len(spec) > 1 else None
             pins = arg if isinstance(arg, list) and code != 6 else [arg]
             if not pins:
                 raise StudioError("Нужен пин выхода.")
             for pin in pins if code == 3 else pins[:1]:
                 claim(pin)
-    inputs = doc.get("in", {})
-    pairs = enumerate(inputs) if isinstance(inputs, list) else inputs.items()
-    for key, entry in pairs:
-        if not isinstance(entry, dict):
-            continue
-        pin = entry.get(
-            "#", int(key) if isinstance(key, str) and re.fullmatch(r"-?\d{1,4}", key) else None
-        )
-        if entry.get("T") not in (5, 6, 16, 128, 129, 130, 131):
-            if isinstance(pin, list):
-                for n in pin[: 3 if entry.get("T") == 32 else 1]:
-                    claim(n)
-            elif pin is not None:
-                claim(pin)
+
+    def check_actions(entry):
         for event in (
             "click",
             "dclick",
@@ -94,6 +82,9 @@ def check_baseline(doc, board, hardware):
             "scmd3",
             "lcmd2",
             "lcmd3",
+            "rpcmd",
+            "rpcmd2",
+            "rpcmd3",
             "+-",
             "temp",
             "hum",
@@ -105,6 +96,28 @@ def check_baseline(doc, board, hardware):
                 item = obj.get("item", entry.get("item"))
                 if command and isinstance(item, str) and item.split("/")[0] not in items:
                     raise StudioError(f"Проверьте назначение {event}: канал не найден.")
+
+    inputs = doc.get("in", {})
+    pairs = enumerate(inputs) if isinstance(inputs, list) else inputs.items()
+    for key, entry in pairs:
+        if not isinstance(entry, dict):
+            continue
+        pin = entry.get(
+            "#",
+            int(key) if isinstance(key, str) and re.fullmatch(r"-?\d{1,4}", key) else None,
+        )
+        if entry.get("T") not in (5, 6, 16, 128, 129, 130, 131):
+            if isinstance(pin, list):
+                for n in pin[: 3 if entry.get("T") == 32 else 1]:
+                    claim(n)
+            elif pin is not None:
+                claim(pin)
+        check_actions(entry)
+        branches = entry.get("act", [])
+        if isinstance(branches, (dict, list)):
+            for branch in branches.values() if isinstance(branches, dict) else branches:
+                if isinstance(branch, dict):
+                    check_actions(branch)
 
 
 class Projects:
@@ -155,10 +168,18 @@ class Projects:
             previous = self.read(pid)
             with self.db:
                 self.db.execute(
-                    "UPDATE project SET source=?,snapshot=? WHERE id=?", (source, snapshot, pid)
+                    "UPDATE project SET source=?,snapshot=? WHERE id=?",
+                    (source, snapshot, pid),
                 )
                 self._append(
-                    pid, expected + 1, editable, {}, previous["board"], False, vault, source
+                    pid,
+                    expected + 1,
+                    editable,
+                    {},
+                    previous["board"],
+                    False,
+                    vault,
+                    source,
                 )
             return self.read(pid)
         try:
@@ -180,7 +201,13 @@ class Projects:
         return self.read(pid)
 
     def _append(self, pid, revision, text, layout, board, approve, vault, source):
-        data = {"text": text, "layout": layout, "board": board, "vault": vault, "source": source}
+        data = {
+            "text": text,
+            "layout": layout,
+            "board": board,
+            "vault": vault,
+            "source": source,
+        }
         self.db.execute(
             "INSERT INTO draft VALUES(?,?,?,?,?)",
             (
@@ -218,7 +245,14 @@ class Projects:
             check_baseline(doc, board, self.hardware(project))
         with self.db:
             self._append(
-                pid, expected + 1, editable, layout, board, approve, vault, previous["source"]
+                pid,
+                expected + 1,
+                editable,
+                layout,
+                board,
+                approve,
+                vault,
+                previous["source"],
             )
         return self.read(pid)
 
@@ -273,7 +307,15 @@ class Projects:
         return {
             **{
                 k: project[k]
-                for k in ("id", "name", "device", "source", "snapshot", "revision", "baseline")
+                for k in (
+                    "id",
+                    "name",
+                    "device",
+                    "source",
+                    "snapshot",
+                    "revision",
+                    "baseline",
+                )
             },
             **data,
             "hardware": self.hardware(project),

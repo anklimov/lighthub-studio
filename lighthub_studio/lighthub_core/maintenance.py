@@ -8,10 +8,17 @@ from urllib.parse import urlsplit
 import httpx
 
 from . import StudioError
-from .controller import capture, connection, decode
+from .controller import (
+    FACTORY_AUTH,
+    ReadingChanged,
+    capture,
+    connection,
+    decode,
+    reconnect,
+)
 from .document import TOKEN
 from .network import valid_mac
-from .projects import check_baseline
+from .projects import BOARDS, check_baseline
 
 
 async def portal(base, mac):
@@ -29,7 +36,10 @@ async def portal(base, mac):
             or parsed.fragment
         ):
             raise StudioError("Проверьте portal_url в настройках Studio.")
-        async with asyncio.timeout(18), httpx.AsyncClient(trust_env=False, timeout=10) as client:
+        async with (
+            asyncio.timeout(18),
+            httpx.AsyncClient(trust_env=False, timeout=10) as client,
+        ):
             for attempt in range(2):
                 async with client.stream(
                     "GET", url, headers={"Accept-Encoding": "identity"}
@@ -148,10 +158,16 @@ async def maintain(store, projects, network, ha, row, auth, request, image=None)
             raise StudioError("Нужен совместимый образ приложения .bin для Due или ESP32/C3.")
         path = "/sketch"
         data = image
-    elif action in ("push", "restore"):
-        if action == "push":
+    elif action in ("push", "deploy", "restore"):
+        if action in ("push", "deploy"):
             project = projects.row(request.project)
-            if (
+            if action == "deploy":
+                if (
+                    project["device"] not in (device, None)
+                    or project["revision"] != request.revision
+                ):
+                    raise StudioError("Проект изменился или привязан к другой плате.", 409)
+            elif (
                 project["device"] != device
                 or not request.revision
                 or project["baseline"] != request.revision
@@ -159,15 +175,15 @@ async def maintain(store, projects, network, ha, row, auth, request, image=None)
                 raise StudioError("Выберите актуальный утверждённый эталон этого контроллера.", 409)
             raw = projects.artifact(request.project, request.revision)
             doc = decode(raw)
-            check_baseline(
-                doc,
-                projects.read(request.project, request.revision)["board"],
-                projects.hardware(project),
-            )
+            board = projects.read(request.project, request.revision)["board"]
+            if board and info["mpu"] not in BOARDS["profiles"][board]["mpu"]:
+                raise StudioError("Шаблон проекта не подходит для MPU контроллера.", 409)
+            check_baseline(doc, board, projects.hardware({"device": device}))
             data = "".join(TOKEN.findall(raw.decode())).encode()
         else:
             saved = store.db.execute(
-                "SELECT flash FROM snapshot WHERE id=? AND device=?", (request.origin, device)
+                "SELECT flash FROM snapshot WHERE id=? AND device=?",
+                (request.origin, device),
             ).fetchone()
             if not saved or not saved["flash"]:
                 raise StudioError("Нет файла Flash в этом снимке.")
@@ -207,7 +223,7 @@ async def maintain(store, projects, network, ha, row, auth, request, image=None)
     if action == "otapwd":
         await send(network, row, auth, "/command/reboot")
         auth = store.pending(device)
-    if action in ("push", "restore"):
+    if action in ("push", "deploy", "restore"):
         written = await read_device(network, row, auth)
         if (
             written.flash != data
@@ -215,17 +231,30 @@ async def maintain(store, projects, network, ha, row, auth, request, image=None)
             or written.info.get("get") != 0
         ):
             raise StudioError(
-                "Flash или ревизия не совпали. load не запущен. Проверьте историю снимков.", 409
+                "Flash или ревизия не совпали. load не запущен. Проверьте историю снимков.",
+                409,
             )
         await send(network, row, auth, "/command/load")
     restart = action in ("otapwd", "reboot", "firmware")
-    await asyncio.sleep(4 if restart else 1.5)
-    for i in range(7):
+    # Due may temporarily stop serving the MAC redirect after load.
+    # Retry only verification reads; never repeat the write or load.
+    deadline = asyncio.get_running_loop().time() + 48
+    await asyncio.sleep(4 if restart else 2.5)
+    for i in range(16):
+        if asyncio.get_running_loop().time() >= deadline:
+            break
         try:
-            after = await read_device(network, row, auth)
-        except StudioError:
-            if i == 6:
-                break
+            if action == "firmware":
+                after, auth = await reconnect(
+                    network, row["ip"], row["port"], row["mac"], auth, attempts=2
+                )
+            else:
+                after = await read_device(network, row, auth)
+        except StudioError as exc:
+            if not isinstance(exc, ReadingChanged) and exc.status not in (502, 403):
+                raise
+            if exc.status == 403 and not restart:
+                raise
         else:
             v = after.info
             if v.get("mpu") != info["mpu"]:
@@ -236,6 +265,10 @@ async def maintain(store, projects, network, ha, row, auth, request, image=None)
                 return "Новый HTTP-пароль проверен и сохранён."
             if restart:
                 backup(after)
+                if action == "firmware":
+                    store.set_credentials(
+                        device, auth if row["auth"] or auth == FACTORY_AUTH else None
+                    )
                 return f"Плата отвечает. Версия: {v['fw']}." + (
                     " Версия не изменилась."
                     if action == "firmware" and v["fw"] == info["fw"]
@@ -250,7 +283,7 @@ async def maintain(store, projects, network, ha, row, auth, request, image=None)
                 if action == "get" and v.get("etag") == info.get("etag"):
                     return "Запрос отправлен. Ревизия не изменилась; проверьте журнал портала."
                 return f"Активная конфигурация: {v.get('etag') or 'без ETag'}."
-        await asyncio.sleep(1.5)
+        await asyncio.sleep(2.5)
     raise StudioError(
         "Команда отправлена, результат не подтверждён. Проверьте доступ и снимки.", 502
     )

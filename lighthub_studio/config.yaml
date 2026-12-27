@@ -1,5 +1,5 @@
 name: LightHub Studio
-version: "0.3.0"
+version: "0.4.0"
 slug: lighthub_studio
 url: https://github.com/anklimov/lighthub-studio/tree/main/lighthub_studio
 description: Визуальный редактор LightHub, JSON, защищённые снимки и MQTT Discovery
@@ -22,7 +22,7 @@ map:
     read_only: true
     path: /homeassistant
 options:
-  portal_url: "http://lighub.com/cnf"
+  portal_url: "http://lazyhome.ru/cnf"
   skip_manual_mqtt: true
   syslog_port: 0
   interface_ip: ""

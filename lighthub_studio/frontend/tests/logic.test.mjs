@@ -3,11 +3,13 @@ import assert from 'node:assert/strict'
 import {
   changeInputPin,
   connect,
+  connectPort,
   editWire,
   moveAction,
   patch,
   projectGraph,
   removeWire,
+  setIntervalMap,
 } from '../src/logic.ts'
 
 test('one click, two commands; preserve emit, extra values, order and unknown formatting', () => {
@@ -64,4 +66,78 @@ test('multi-pin encoder, typed PWM and DMX aliases share the full document', () 
   assert.equal(updated, raw.replace('[42,', '[43,'))
   assert.equal(projectGraph(patch(updated, ['topics', 'root'], 'new')).doc.topics.root, 'new')
   assert.equal(projectGraph(patch(updated, ['items', 'strip', 1], [4, 10])).issues.length, 1)
+})
+
+test('one ADC pin, two independent Effapel keys with inclusive intervals and repeat events', () => {
+  let text = '{"items":{"room":[7,["lamp"]],"lamp":[6,22]},"in":[{"#":56,"T":2}]}'
+  text = setIntervalMap(text, ['in', 0, 'act', 0], 128, 640)
+  assert.throws(() => setIntervalMap(text, ['in', 0, 'act', 1], 640, 1024), /пересекаются/)
+  text = setIntervalMap(text, ['in', 0, 'act', 1], 641, 1024)
+  let g = projectGraph(text)
+  const keys = g.vertices.filter((v) => v.kind === 'branch')
+  assert.equal(keys.length, 2)
+  assert.deepEqual([...g.occupied.keys()], [56, 22])
+  text = connectPort(text, keys[0], 'click', 'room', 'ON')
+  text = connectPort(text, keys[1], 'rpcmd3', 'lamp/ON/set', '%-2')
+  g = projectGraph(text)
+  assert.equal(g.wires.length, 5)
+  assert.deepEqual(
+    g.wires.filter((w) => w.role === 'branch').map((w) => w.command),
+    ['128…640', '641…1024'],
+  )
+  const w = g.wires.find((w) => w.event === 'rpcmd3')
+  assert.equal(w.source, keys[1].id)
+  assert.equal(w.suffix, '/ON/set')
+  text = editWire(text, w, 'lamp/ON/set', '%-5')
+  assert.equal(JSON.parse(text).in[0].act[1].rpcmd3.icmd, '%-5')
+  assert.equal(JSON.parse(text).in[0].act[0].click.icmd, 'ON')
+})
+
+test('1-Wire fan-out, Modbus setpoint, thermostat pin, PID output and reverse cascade', () => {
+  const text = `{"ow":{"28AA":[{"emit":"room","item":"pid"},{"item":"panel/temp"}]},
+    "items":{"panel":[14,[1,"therm",{"settemp":[{"item":"pid/set"},{"item":"therm/set"}]}]],
+    "pid":[[13,423],[[1.2300,0,20],{"item":"heat/set"},{"item":"panel/settemp"}]],
+    "therm":[5,[25,45]],"heat":[16,[-31,1800]]}}`
+  const g = projectGraph(text)
+  assert.deepEqual([...g.occupied.keys()], [25, 31])
+  assert.deepEqual(
+    g.wires.map((w) => [w.source, w.target + w.suffix, w.role]),
+    [
+      ['ow:28AA', 'item:pid', 'measure'],
+      ['ow:28AA', 'item:panel/temp', 'measure'],
+      ['item:panel', 'item:pid/set', 'measure'],
+      ['item:panel', 'item:therm/set', 'measure'],
+      ['item:pid', 'item:heat/set', 'output'],
+      ['item:pid', 'item:panel/settemp', 'feedback'],
+    ],
+  )
+  assert.equal(
+    editWire(text, g.wires[0], 'therm/val', ''),
+    text.replace('"item":"pid"', '"item":"therm/val"'),
+  )
+  const expanded = connectPort(
+    text,
+    g.vertices.find((v) => v.id === 'item:pid'),
+    'Выход PID',
+    'therm',
+    '',
+  )
+  assert.ok(expanded.includes('1.2300'))
+  assert.deepEqual(JSON.parse(expanded).items.pid[1][1], [{ item: 'heat/set' }, { item: 'therm/set' }])
+})
+
+test('analog transformation, nested commands, group membership and emit are distinct', () => {
+  const text =
+    '{"items":{"g":[[7,90],["x",{"can":[1,2]}]],"x":[6,22]},"in":{"55":{"T":66,"map":[0,1024,0,100],"act":{"item":"x/set","emit":"x"}},"42":{"item":"g"},"43":{"click":{"act":[{"item":"g","icmd":"ON"}]}}}}'
+  const g = projectGraph(text)
+  assert.equal(g.vertices.length, 5)
+  assert.equal(g.wires.length, 4)
+  assert.equal(g.wires.find((w) => w.source === 'in:55:0').role, 'measure')
+  assert.equal(g.wires.find((w) => w.source === 'in:42:0').target, 'item:g')
+  assert.deepEqual(g.wires.find((w) => w.source === 'in:43:0').path, ['in', '43', 'click', 'act', 0])
+  const removed = removeWire(
+    text,
+    g.wires.find((w) => w.role === 'group'),
+  )
+  assert.deepEqual(JSON.parse(removed).items.g[1], [{ can: [1, 2] }])
 })

@@ -35,7 +35,9 @@ def test_routes_and_portal(monkeypatch):
 
         client = httpx.AsyncClient
         monkeypatch.setattr(
-            httpx, "AsyncClient", lambda **kw: client(transport=httpx.MockTransport(serve), **kw)
+            httpx,
+            "AsyncClient",
+            lambda **kw: client(transport=httpx.MockTransport(serve), **kw),
         )
         assert await portal("http://portal/cnf/", MAC) == RAW.decode()
         with pytest.raises(StudioError):
@@ -118,11 +120,15 @@ def test_manage_controller_via_ingress(tmp_path, monkeypatch):
     current = "password"
     pending = None
     corrupt = False
+    boot_reads = 0
 
     def board(request):
-        nonlocal flash, current, pending
+        nonlocal flash, current, pending, boot_reads
         path = request.url.path
         if path == "/":
+            if boot_reads:
+                boot_reads -= 1
+                return httpx.Response(503)
             return httpx.Response(301, headers={"Location": f"/?mac={MAC}"})
         token = b64encode(("arduino:" + current).encode()).decode()
         if request.headers["authorization"] != "Basic " + token:
@@ -142,6 +148,12 @@ def test_manage_controller_via_ingress(tmp_path, monkeypatch):
                 flash += b" "
         elif path == "/command/load":
             info["etag"] = info["saved_etag"]
+            boot_reads = 8
+        elif path == "/sketch":
+            current = "password"
+            flash = RAW
+            info.update(fw="after-ota", get=1, etag="portal", saved_etag="portal")
+            boot_reads = 2
         elif path == "/command/otapwd":
             pending = request.content.decode().strip()
         elif path == "/command/reboot":
@@ -155,15 +167,22 @@ def test_manage_controller_via_ingress(tmp_path, monkeypatch):
     monkeypatch.setattr(asyncio, "sleep", no_wait)
 
     async def scenario():
-        nonlocal corrupt
+        nonlocal corrupt, current, flash
         app = create_app(
-            tmp_path, {"mqtt_host": "host", "mqtt_username": "user", "mqtt_password": "from-ha"}
+            tmp_path,
+            {
+                "mqtt_host": "host",
+                "mqtt_username": "user",
+                "mqtt_password": "from-ha",
+                "portal_url": "http://lighub.com/cnf/",
+            },
         )
         async with httpx.AsyncClient(
             transport=httpx.ASGITransport(app=app, client=("172.30.32.2", 1234)),
             base_url="http://studio/api/v1/",
             headers={"X-LightHub-Studio": "1"},
         ) as client:
+            assert (await client.get("context")).json()["portal"] == "http://lazyhome.ru/cnf"
             data = {
                 "ip": "192.0.2.83",
                 "mac": MAC,
@@ -184,7 +203,8 @@ def test_manage_controller_via_ingress(tmp_path, monkeypatch):
                 assert "from-ha" not in cards.text and "mqtt-private" not in cards.text
                 sid = cards.json()[0]["snapshot"]["id"]
                 return await client.post(
-                    path + "/operate", json=dict(snapshot=sid, action=action, saved=True, **values)
+                    path + "/operate",
+                    json=dict(snapshot=sid, action=action, saved=True, **values),
                 )
 
             origin = (await client.get(path + "/snapshots")).json()[0]["id"]
@@ -206,6 +226,40 @@ def test_manage_controller_via_ingress(tmp_path, monkeypatch):
             assert current == "new-password" and writes[-1] == ("/command/reboot", b"")
             assert (await operate("log", serial=6, udp=4)).status_code == 200
             assert writes[-1] == ("/command/log", b"6 4\n")
+            p = (await client.get("projects/" + pid)).json()
+            edited = json.loads(p["text"])
+            edited["items"]["lamp"][1] = 24
+            draft = (
+                await client.put(
+                    "projects/" + pid,
+                    json=dict(p, text=json.dumps(edited), approve=False),
+                )
+            ).json()
+            assert draft["revision"] == 3 and draft["baseline"] == 2
+            count = len(writes)
+            assert (await operate("deploy", project=pid, revision=2)).status_code == 409
+            assert (await operate("deploy", project=pid, revision=3)).status_code == 200
+            assert flash == RAW.replace(b"22]", b"24]")
+            assert writes[count:] == [("/config.json", flash), ("/command/load", b"")]
+            # OTA resets HTTP and loads a different configuration from the portal.
+            image = b64encode(bytes.fromhex("0080082001000800") + bytes(16384)).decode()
+            result = await operate("firmware", image=image, mpu="due")
+            assert result.json()["default"] and result.json()["mqtt"]
+            assert flash == RAW and writes[-1][0] == "/sketch"
+            assert (await operate("otapwd", new_password="other-password")).status_code == 200
+            # External flashing: permit the changed revisions only for a new snapshot.
+            current = "password"
+            info.update(fw="usb", etag="factory", saved_etag="factory")
+            count = len(writes)
+            assert (await operate("deploy", project=pid, revision=3)).status_code == 403
+            assert (await client.post(path + "/readopt", json={})).json() == {
+                "default": True,
+                "mqtt": True,
+            }
+            assert (await client.get("projects/" + pid)).json() == draft
+            assert len(writes) == count
+            assert (await operate("deploy", project=pid, revision=3)).status_code == 200
+            assert flash == RAW.replace(b"22]", b"24]")
             corrupt = True
             assert (await operate("push", project=pid, revision=2)).status_code == 409
             assert writes[-1][0] == "/config.json"
