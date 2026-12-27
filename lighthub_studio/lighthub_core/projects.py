@@ -53,7 +53,13 @@ def hardware_from_info(info):
     }
 
 
-def check_baseline(doc, board, hardware):
+class MissingItems(StudioError):
+    def __init__(self, keys):
+        self.keys=sorted(keys)
+        super().__init__("Не найдены каналы: "+", ".join(self.keys)+". Команды по этим ссылкам не выполнятся.",428)
+
+
+def check_baseline(doc, board, hardware, confirmed=()):
     profile = BOARDS["profiles"].get(board, {})
     base = BOARDS["profiles"].get(profile.get("based_on"), profile)
     # PROTECTED_PINS is a command authorization policy, not a pin reservation.
@@ -79,32 +85,30 @@ def check_baseline(doc, board, hardware):
             for pin in pins if code == 3 else pins[:1]:
                 claim(pin)
 
+    missing=set()
+    def reference(item):
+        if isinstance(item,str) and (key:=item.split("/")[0]) and key not in items:
+            missing.add(key)
+
     def check_actions(entry):
-        for event in (
-            "click",
-            "dclick",
-            "tclick",
-            "scmd",
-            "rcmd",
-            "lcmd",
-            "scmd2",
-            "scmd3",
-            "lcmd2",
-            "lcmd3",
-            "rpcmd",
-            "rpcmd2",
-            "rpcmd3",
-            "+-",
-            "temp",
-            "hum",
-        ):
-            actions = entry.get(event)
-            for action in actions if isinstance(actions, list) else [actions]:
-                obj = action if isinstance(action, dict) else {}
-                command = action if isinstance(action, str) else obj.get("icmd")
-                item = obj.get("item", entry.get("item"))
-                if command and isinstance(item, str) and item.split("/")[0] not in items:
-                    raise StudioError(f"Проверьте назначение {event}: канал не найден.")
+        if isinstance(entry,dict):
+            reference(entry.get("item"))
+            for k,v in entry.items():
+                if not k.startswith("@"):
+                    check_actions(v)
+        elif isinstance(entry,list):
+            for v in entry:
+                check_actions(v)
+
+    check_actions(doc.get("ow"))
+    for spec in items.values():
+        if not isinstance(spec,list) or len(spec)<2:continue
+        code,arg=driver(spec),spec[1]
+        check_actions(arg)
+        if code==7 and isinstance(arg,list):
+            for member in arg:reference(member)
+        elif code==8:reference(arg)
+        elif code==9 and isinstance(arg,list) and len(arg)>1:reference(arg[1])
 
     inputs = doc.get("in", {})
     pairs = enumerate(inputs) if isinstance(inputs, list) else inputs.items()
@@ -122,11 +126,8 @@ def check_baseline(doc, board, hardware):
             elif pin is not None:
                 claim(pin)
         check_actions(entry)
-        branches = entry.get("act", [])
-        if isinstance(branches, (dict, list)):
-            for branch in branches.values() if isinstance(branches, dict) else branches:
-                if isinstance(branch, dict):
-                    check_actions(branch)
+    if missing and missing!=set(confirmed):
+        raise MissingItems(missing)
 
 
 class Projects:
@@ -244,7 +245,7 @@ class Projects:
             (revision, revision if approve else None, pid),
         )
 
-    def save(self, pid, expected, text, layout, board, approve, base=None, annotations=None):
+    def save(self, pid, expected, text, layout, board, approve, base=None, annotations=None,confirmed=()):
         project = self.row(pid)
         if project["revision"] != expected:
             raise StudioError(
@@ -263,7 +264,7 @@ class Projects:
             ):
                 raise StudioError("Шаблон не подходит для MPU контроллера.")
         if approve:
-            check_baseline(doc, board, self.hardware(project))
+            check_baseline(doc, board, self.hardware(project),confirmed)
         with self.db:
             self._append(
                 pid,

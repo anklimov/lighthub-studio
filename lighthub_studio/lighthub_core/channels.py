@@ -12,6 +12,8 @@ TEMPLATES = {
     "switch": "Выключатель",
     "cmd": "Выключатель · /cmd",
     "sensor": "Датчик",
+    "temperature": "Температура · °C",
+    "humidity": "Влажность · %",
     "value": "Датчик · /set",
     "binary_sensor": "Дискретный датчик",
     "number": "Число · /set",
@@ -85,7 +87,7 @@ def driver(spec):
     return code if type(code) is int else None
 
 
-def render(channel, template=None, subpath=""):
+def render(channel, template=None, subpath="", state_topic=""):
     kind = template or channel.get("template", "light")
     if kind not in TEMPLATES:
         raise StudioError("Неизвестный шаблон MQTT.")
@@ -95,7 +97,9 @@ def render(channel, template=None, subpath=""):
         raise StudioError("Укажите подканал без начального и конечного /.")
     tail = "/" + subpath if subpath else ""
     command = channel["command"] + tail
-    state = channel["state"] + tail
+    if state_topic and (re.search(r"[+#\x00-\x1f]",state_topic) or state_topic.strip()!=state_topic or "${" in state_topic):
+        raise StudioError("Укажите полный MQTT-топик без масок и переменных.")
+    state = state_topic or channel["state"] + tail
     domain = {
         "dimmer": "light",
         "hs": "light",
@@ -104,6 +108,8 @@ def render(channel, template=None, subpath=""):
         "thermostat": "climate",
         "ac": "climate",
         "value": "sensor",
+        "temperature":"sensor",
+        "humidity":"sensor",
     }.get(kind, kind)
     data = {
         "availability_topic": channel["availability"],
@@ -116,7 +122,9 @@ def render(channel, template=None, subpath=""):
         data[field + "state_topic"] = state + suffix
 
     if domain in ("sensor", "binary_sensor"):
-        data.update(state_topic=state + ("/set" if kind == "value" else ""))
+        data.update(state_topic=state + ("/set" if kind == "value" and not state_topic else ""))
+        if kind in ("temperature","humidity"):
+            data.update(device_class=kind,unit_of_measurement="°C" if kind=="temperature" else "%",state_class="measurement")
     elif domain == "climate":
         pair("mode_", "/cmd")
         pair("temperature_", "/set")
@@ -175,7 +183,7 @@ def render(channel, template=None, subpath=""):
             )
     if domain not in ("sensor", "binary_sensor"):
         data["retain"] = False
-    if any(len(topic) >= 64 for field, topic in data.items() if field.endswith("_topic")):
+    if any(len(topic.encode()) >= 64 for field, topic in data.items() if field.endswith("_topic")):
         raise StudioError("Топик слишком длинный для прошивки.")
     return domain, data
 

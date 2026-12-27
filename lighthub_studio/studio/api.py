@@ -25,7 +25,7 @@ from lighthub_core.controller import (
 )
 from lighthub_core.maintenance import maintain, portal
 from lighthub_core.network import Network
-from lighthub_core.projects import BOARDS, Projects
+from lighthub_core.projects import BOARDS, MissingItems, Projects
 from lighthub_core.store import Store
 from lighthub_core.transfer import (
     Annotations,
@@ -84,6 +84,8 @@ class Selection(BaseModel):
     snapshot: str
     template: str | None = None
     subpath: str = Field(default="", max_length=50)
+    state_topic:str=Field(default="",max_length=63)
+    publication_id:str|None=Field(default=None,pattern=r"^[a-f0-9]{32}$")
 
 
 class Publish(Access, Selection):
@@ -115,6 +117,7 @@ class Readopt(BaseModel):
 
 
 class Operation(Access):
+    confirmed:list[str]=Field(default_factory=list)
     snapshot: str
     action: Action
     new_password: SecretStr = SecretStr("")
@@ -152,6 +155,7 @@ class Restore(Transfer):
 
 
 class Draft(BaseModel):
+    confirmed:list[str]=Field(default_factory=list)
     base: int | None = Field(default=None, ge=1)
     revision: int = Field(ge=1)
     text: str = Field(max_length=524288)
@@ -230,7 +234,7 @@ def create_app(path, options, dev=False):
                     "state": "offline" if isinstance(exc, Unreachable) else "error",
                     "detail": exc.message,
                 }
-            if access.default:
+            if access.default and not isinstance(exc,MissingItems):
                 raise StudioError("Вход с заводским паролем. " + exc.message, exc.status) from None
             raise
         finally:
@@ -284,6 +288,8 @@ def create_app(path, options, dev=False):
 
     @app.exception_handler(StudioError)
     async def known(request, exc):
+        if isinstance(exc,MissingItems):
+            return JSONResponse({"detail":exc.message,"missing":exc.keys},status_code=exc.status)
         return error(exc.message, exc.status)
 
     @app.exception_handler(RequestValidationError)
@@ -297,6 +303,8 @@ def create_app(path, options, dev=False):
 
     @app.get("/api/v1/context")
     async def context():
+        if store.publications():
+            await asyncio.to_thread(ha.refresh_entities)
         return {
             "dev": dev,
             "interfaces": [str(i) for i in network.interfaces],
@@ -311,7 +319,7 @@ def create_app(path, options, dev=False):
 
     @app.get("/api/v1/devices")
     async def devices():
-        return [dict(d, health=health.get(d["id"])) for d in store.devices()]
+        return [dict(d, health=health.get(d["id"]),telemetry=broker.telemetry(d)) for d in store.devices()]
 
     @app.put("/api/v1/preferences/backup")
     async def preference(data: Preference):
@@ -430,6 +438,7 @@ def create_app(path, options, dev=False):
             data.approve,
             data.base,
             data.annotations,
+            data.confirmed,
         )
 
     @app.get("/api/v1/discovery")
@@ -604,12 +613,14 @@ def create_app(path, options, dev=False):
     @app.post("/api/v1/devices/{device}/preview")
     async def preview(device: str, data: Selection):
         channel = selected(device, data)
-        domain, fields = render(channel, data.template, data.subpath)
+        domain, fields = render(channel, data.template, data.subpath,data.state_topic)
         await asyncio.to_thread(ha.refresh)
+        matches,groups=ha.conflicts(fields,decode(store.snapshot(device).ram),data.key)
         return {
             "domain": domain,
             "fields": fields,
-            "matches": ha.matches(fields, channel["broadcast"]),
+            "matches": matches,
+            "groups":groups,
             "status": ha.status,
             "skip": ha.skip,
         }
@@ -640,6 +651,8 @@ def create_app(path, options, dev=False):
                 data.template,
                 data.subpath,
                 data.allow_manual,
+                data.state_topic,
+                data.publication_id,
             )
             return {"default": access.default}
 

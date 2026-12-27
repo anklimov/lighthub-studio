@@ -196,7 +196,7 @@ async def maintain(store, projects, access, ha, request, image=None):
             board = projects.read(request.project, request.revision)["board"]
             if board and info["mpu"] not in BOARDS["profiles"][board]["mpu"]:
                 raise StudioError("Шаблон проекта не подходит для MPU контроллера.", 409)
-            check_baseline(doc, board, hardware_from_info(info))
+            check_baseline(doc, board, hardware_from_info(info),request.confirmed)
             data = "".join(TOKEN.findall(raw.decode())).encode()
         else:
             saved = store.db.execute(

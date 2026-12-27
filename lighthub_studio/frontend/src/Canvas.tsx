@@ -68,9 +68,10 @@ function Block({ data: { v, caption, outlet } }: NodeProps<BlockNode>) {
           <small>{caption}</small>
         </div>
       </div>
+      {!!v.can?.length && <small className="emits" title={v.can.join('\n')}>CAN · {v.can.join(', ')}</small>}
       {v.emits?.length ? (
-        <small className="emits" title={v.emits.join('\n')}>
-          MQTT · {v.emits[0]}
+        <small className="emits" title={v.emits.map(e=>e.value).join('\n')}>
+          MQTT · {v.emits[0].value}
           {v.emits.length > 1 ? ` +${v.emits.length - 1}` : ''}
         </small>
       ) : null}

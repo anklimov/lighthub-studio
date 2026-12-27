@@ -53,15 +53,25 @@ class Store:
                 data BLOB NOT NULL, approved INTEGER NOT NULL,
                 PRIMARY KEY(project,revision)
             );
-            CREATE TABLE IF NOT EXISTS publication (
-                device TEXT REFERENCES device, item TEXT, channel TEXT UNIQUE,
-                broker TEXT, topic TEXT UNIQUE, payload TEXT, action TEXT,
-                PRIMARY KEY(device, item)
-            );
             CREATE TABLE IF NOT EXISTS pending_access (
                 device TEXT PRIMARY KEY REFERENCES device ON DELETE CASCADE, auth BLOB NOT NULL
             );
         """)
+        # 0.7 already assigned a UUID to each Discovery config. Promote it
+        # without touching retained topics, payloads, or pending actions.
+        with self.db:
+            self.db.execute("BEGIN")
+            columns=self.db.execute("PRAGMA table_info(publication)").fetchall()
+            legacy=columns and not any(c["name"]=="settings" for c in columns)
+            if legacy:
+                self.db.execute("ALTER TABLE publication RENAME TO publication_v7")
+            self.db.execute("""CREATE TABLE IF NOT EXISTS publication (
+                device TEXT REFERENCES device, item TEXT, channel TEXT PRIMARY KEY,
+                broker TEXT, topic TEXT UNIQUE, payload TEXT, action TEXT, settings TEXT
+            )""")
+            if legacy:
+                self.db.execute("INSERT INTO publication SELECT *, NULL FROM publication_v7")
+                self.db.execute("DROP TABLE publication_v7")
 
     def seal(self, label, value):
         if value is None:
@@ -248,17 +258,17 @@ class Store:
     def publications(self):
         return self.db.execute("SELECT * FROM publication WHERE action != 'removed'").fetchall()
 
-    def publication(self, device, key):
+    def publication(self, device, channel):
         return self.db.execute(
-            "SELECT * FROM publication WHERE device=? AND item=?", (device, key)
+            "SELECT * FROM publication WHERE device=? AND channel=? AND action!='removed'", (device, channel)
         ).fetchone()
 
-    def queue(self, device, key, channel, broker, topic, payload):
+    def queue(self, device, key, channel, broker, topic, payload,settings=None):
         with self.db:
             self.db.execute(
                 """
-                INSERT INTO publication VALUES(?,?,?,?,?,?,'publish')
-                ON CONFLICT(device,item) DO UPDATE SET payload=excluded.payload,
+                INSERT INTO publication VALUES(?,?,?,?,?,?,'publish',?)
+                ON CONFLICT(channel) DO UPDATE SET payload=excluded.payload, settings=excluded.settings,
                     broker=excluded.broker, topic=excluded.topic, action='publish'
             """,
                 (
@@ -268,6 +278,7 @@ class Store:
                     broker,
                     topic,
                     json.dumps(payload, ensure_ascii=False),
+                    json.dumps(settings) if settings else None,
                 ),
             )
 

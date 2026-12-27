@@ -63,6 +63,11 @@ def test_mqtt_index_and_profiles(tmp_path):
     assert ha.status == "checked"
     assert ha.matches({"command_topic": "lab/demo/lamp/cmd"}, "all") == ["lab/all/lamp/cmd"]
     assert ha.matches({"temperature_state_topic": "lab/s_out/air/set"}) == ["lab/s_out/air/set"]
+    config={"mqtt":["demo","host"],"topics":{"root":"lab","bcst":"all"},
+        "items":{"lamp":[[7,95],["part"]],"part":[7,[{"item":"strip/cmd"},"lamp"]],"strip":[17,63]}}
+    fields=render(channels(config,{})[-1])[1]
+    assert ha.conflicts(fields,config,"strip")==([],["lab/all/lamp/cmd","lab/s_out/lamp/cmd"])
+    assert ha.conflicts({"state_topic":"lab/s_out/air/set"},config,"strip")==(["lab/s_out/air/set"],[])
     (tmp_path / "mqtt.yaml").write_text("sensor:\n  - state_topic: !secret topic\n")
     ha.refresh()
     assert ha.status == "partial" and not ha.matches({"state_topic": "lab/s_out/lamp/cmd"})
@@ -409,6 +414,19 @@ def test_manage_controller_via_ingress(tmp_path, monkeypatch):
             assert (await operate("deploy", project=pid, revision=3)).status_code == 200
             assert (await client.get(path + "/snapshots")).json() == history
             assert flash == RAW.replace(b"22]", b"24]")
+            problem=dict(draft,text=draft["text"][:-1]+',"in":[{"#":54,"item":"bad","scmd":"OFF"}]}',approve=True)
+            warning=await client.put("projects/"+pid,json=problem)
+            assert warning.status_code==428 and warning.json()["missing"]==["bad"]
+            problem["confirmed"]=["bad"]
+            assert (await client.put("projects/"+pid,json=problem)).status_code==200
+            count=len(writes)
+            for action in ("deploy","push"):
+                warning=await operate(action,project=pid,revision=4)
+                assert warning.status_code==428 and warning.json()["missing"]==["bad"]
+                assert (await operate(action,project=pid,revision=4,confirmed=["other"])).status_code==428
+            assert len(writes)==count
+            assert (await operate("deploy",project=pid,revision=4,confirmed=["bad"])).status_code==200
+            assert b'"item":"bad"' in flash
             fail_parse = True
             count = len(writes)
             failed = await operate("load")
@@ -418,7 +436,7 @@ def test_manage_controller_via_ingress(tmp_path, monkeypatch):
             fail_parse = False
             assert (await operate("restore", origin=origin)).status_code == 200 and flash == RAW
             corrupt = True
-            assert (await operate("push", project=pid, revision=2)).status_code == 409
+            assert (await operate("push", project=pid, revision=4,confirmed=["bad"])).status_code == 409
             assert writes[-1][0] == "/config.json"
             assert len((await client.get(path + "/snapshots")).json()) >= 7
 

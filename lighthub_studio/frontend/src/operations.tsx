@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { api, date, encodeFile, type Device, type Snapshot } from './api'
+import { api, date, encodeFile, type Device, type Snapshot, type Publication } from './api'
 import type { Summary } from './projects'
 
 export const actions = {
@@ -16,6 +16,23 @@ export const actions = {
 export type Action = keyof typeof actions
 
 export function Health({ device }: { device: Device }) {
+  const live=device.telemetry
+  if(live){
+    const labels={mismatch:'Другой MAC',offline:'Нет связи',online:'На связи',retained:'Сохранённые данные',stale:'Данные устарели',busy:'Занят',waiting:'Ждём данные',broker_offline:'Брокер недоступен',ambiguous:'Общий адрес · ждём MAC'}
+    const u=live.uptime
+    const pull=device.portal.get===1
+    return <>
+      <small className="controller-health">
+        <i className={live.state==='mismatch'?'fault':live.state==='online'?(pull?'factory':'online'):'offline'}/>
+        MQTT · {labels[live.state]}{pull?' · Автозагрузка с портала':''}
+      </small>
+      {(u!=null||live.freeheap!=null)&&<small>
+        {u!=null&&`Uptime ${Math.floor(u/86400)} д ${Math.floor(u/3600)%24} ч ${Math.floor(u/60)%60} мин ${u%60} с`}
+        {live.freeheap!=null&&`${u!=null?' · ':''}Свободно RAM ${live.freeheap.toLocaleString('ru-RU')} Б`}
+      </small>}
+      {live.changed&&<small className="revision-warning">$info отличается от снимка · проверьте плату</small>}
+    </>
+  }
   const health = device.health
   const pull = device.portal.get === 1 && (health?.state === 'online' || health?.state === 'factory')
   const hint = pull
@@ -624,6 +641,7 @@ type Preview = {
   domain: string
   fields: Record<string, string>
   matches: string[]
+  groups:string[]
   status: string
   skip: boolean
 }
@@ -632,14 +650,19 @@ export function Template({
   channel,
   templates,
   ready,
+  existing,
 }: {
   device: Device
   channel: string
   templates: Record<string, string>
   ready: (ok: boolean) => void
+  existing?:Publication
 }) {
-  const [template, setTemplate] = useState(device.channels.find((c) => c.key === channel)!.template)
-  const [subpath, setSubpath] = useState('')
+  const item=device.channels.find((c)=>c.key===channel)!
+  const [template, setTemplate] = useState(existing?.settings?.template||item.template)
+  const [subpath, setSubpath] = useState(existing?.settings?.subpath||'')
+  const [stateTopic,setStateTopic]=useState(existing?.settings?.state_topic||'')
+  const sensor=['sensor','value','temperature','humidity','binary_sensor'].includes(template)
   const [preview, setPreview] = useState<Preview>()
   const [error, setError] = useState('')
   useEffect(() => {
@@ -654,11 +677,13 @@ export function Template({
           key: channel,
           template,
           subpath,
+          state_topic:stateTopic,
+          publication_id:existing?.id,
         })
           .then((p) => {
             if (active) {
               setPreview(p)
-              ready(!p.skip || p.matches.length === 0)
+              ready(!p.skip || p.matches.length+p.groups.length === 0)
             }
           })
           .catch((e) => active && setError(e.message)),
@@ -668,12 +693,12 @@ export function Template({
       active = false
       clearTimeout(timer)
     }
-  }, [channel, template, subpath, device, ready])
+  }, [channel, template, subpath, stateTopic,device, ready,existing])
   return (
     <>
       <label>
         Шаблон
-        <select name="template" value={template} onChange={(e) => setTemplate(e.target.value)}>
+        <select name="template" value={template} onChange={(e) => {setTemplate(e.target.value);if(e.target.value==='button')setStateTopic('')}}>
           {Object.entries(templates).map(([k, v]) => (
             <option key={k} value={k}>
               {v}
@@ -681,10 +706,22 @@ export function Template({
           ))}
         </select>
       </label>
+      {template!=='button'&&<label>
+        {sensor?'Полный топик состояния':'Базовый топик состояния'} · необязательно
+        <input name="state_topic" value={stateTopic} maxLength={63} onChange={e=>setStateTopic(e.target.value)}
+          placeholder={item.state+(subpath?'/'+subpath:'')+(template==='value'?'/set':'')}/>
+        {!!item.emits.length&&<select aria-label="Выбрать emit" value={item.emits.includes(stateTopic)?stateTopic:''}
+          onChange={e=>{setStateTopic(e.target.value);if(sensor)setSubpath('')}}>
+          <option value="">Выбрать emit из RAM · {item.emits.length}</option>
+          {item.emits.map(t=><option key={t} value={t}>{t}</option>)}
+        </select>}
+        <small>{sensor?'Укажите адрес целиком, например th/2hum. Он заменит вычисленный топик.':'Суффиксы шаблона добавляются автоматически.'}</small>
+      </label>}
       <label>
         Подканал · необязательно
         <input
           name="subpath"
+          disabled={sensor&&!!stateTopic}
           value={subpath}
           maxLength={50}
           placeholder="Например, temp"
@@ -702,9 +739,10 @@ export function Template({
                 .join('\n')}
             </pre>
           </details>
-          {!!preview.matches.length && (
+          {!!(preview.matches.length+preview.groups.length) && (
             <div className="error">
-              Уже в MQTT YAML: {preview.matches.join(', ')}.{' '}
+              {!!preview.matches.length&&<>Уже в MQTT YAML: {preview.matches.join(', ')}. </>}
+              {!!preview.groups.length&&<>Канал входит в группу из MQTT YAML: {preview.groups.join(', ')}. </>}
               {preview.skip
                 ? 'Публикация заблокирована настройкой skip_manual_mqtt.'
                 : 'Повторная публикация создаст дубликат.'}
@@ -713,9 +751,9 @@ export function Template({
           {preview.status !== 'checked' ? (
             <p>Проверка MQTT YAML {preview.status === 'partial' ? 'неполная' : 'недоступна'}.</p>
           ) : (
-            !preview.matches.length && <p>В MQTT YAML совпадений не найдено.</p>
+            !preview.matches.length && !preview.groups.length && <p>В MQTT YAML совпадений не найдено.</p>
           )}
-          {preview.matches.length > 0 && !preview.skip && (
+          {preview.matches.length+preview.groups.length > 0 && !preview.skip && (
             <label className="check">
               <input type="checkbox" name="allow_manual" required />
               Опубликовать несмотря на совпадение

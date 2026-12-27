@@ -46,27 +46,52 @@ def decode(raw):
     raise StudioError("Контроллер вернул повреждённый или неподдерживаемый JSON.")
 
 
-def channels(config, info):
+def segment(value):
+    return isinstance(value, str) and re.fullmatch(r"[a-zA-Z0-9_-][a-zA-Z0-9_.-]*", value)
+
+
+def mqtt_profile(config):
     brokers = config.get("mqtt")
     topics = config.get("topics", {})
     if not isinstance(brokers, list) or not brokers or not isinstance(topics, dict):
-        return []
+        return None
     primary = brokers[0] if isinstance(brokers[0], list) else brokers
     if len(primary) < 2:
-        return []
+        return None
     device = primary[0]
     root = topics.get("root", "myhome")
     out = topics.get("out", "s_out")
     broadcast = topics.get("bcst", "in")
 
-    def segment(value):
-        return isinstance(value, str) and re.fullmatch(r"[a-zA-Z0-9_-][a-zA-Z0-9_.-]*", value)
-
     if not all(map(segment, (device, root, out, broadcast))) or len({device, out, broadcast}) != 3:
-        return []
+        return None
     prefix = f"{root}/{device}"
     if len(prefix + "/$state") >= 32:
+        return None
+    return prefix,f"{root}/{out}",broadcast
+
+
+def emit_topics(value,topics,out):
+    if isinstance(value,list):
+        for child in value:yield from emit_topics(child,topics,out)
+    elif isinstance(value,dict):
+        for k,v in value.items():
+            if k=="emit" and isinstance(v,str) and v:
+                # LightHub executeCommand: only a bare emit is relative to T_OUT.
+                def expand(m):
+                    alias=topics.get(m[1])
+                    return alias if isinstance(alias,str) else m[0]
+                full=re.sub(r"\$\{([^}]+)\}",expand,v)
+                if "${" not in full and not re.search(r"[+#\x00-\x1f]",full):
+                    yield full if "/" in full else f"{out}/{v}"
+            elif not k.startswith("@"):yield from emit_topics(v,topics,out)
+
+
+def channels(config, info):
+    profile=mqtt_profile(config)
+    if not profile:
         return []
+    prefix,out,broadcast=profile
     result = []
     build = info.get("build", {})
     if not isinstance(build, dict) or not isinstance(build.get("protected", []), list):
@@ -87,7 +112,7 @@ def channels(config, info):
         ):
             continue
         command = f"{prefix}/{key}"
-        state = f"{root}/{out}/{key}"
+        state = f"{out}/{key}"
         if max(len(command), len(state + "/cmd")) >= 64:
             continue
         result.append(
@@ -99,6 +124,7 @@ def channels(config, info):
                 "broadcast": broadcast,
                 "command": command,
                 "state": state,
+                "emits":list(dict.fromkeys(emit_topics(item[1],config.get("topics",{}),out))) if len(item)>1 else [],
                 "availability": prefix + "/$state",
                 "identity": prefix + "/$info",
             }

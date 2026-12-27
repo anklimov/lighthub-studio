@@ -67,7 +67,7 @@ type Modal =
       project?: Summary
       offer?: { default: boolean; mqtt: boolean; auth: object; project?: string; message: string }
     }
-  | { kind: 'publish'; device: Device; channel?: string; labels: Record<string, string> }
+  | { kind: 'publish'; device: Device; pub?:Publication; labels: Record<string, string> }
   | { kind: 'remove'; device: Device; pub: Publication }
 
 const mqttLabel = { missing: 'Не настроен', offline: 'Нет связи', online: 'Подключён' }
@@ -158,7 +158,7 @@ function Dialog({
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const [channel, setChannel] = useState(
-    modal.kind === 'publish' ? modal.channel || modal.device.channels[0]?.key : '',
+    modal.kind === 'publish' ? modal.pub?.key || modal.device.channels[0]?.key : '',
   )
   const [source, setSource] = useState('')
   const [canPublish, setCanPublish] = useState(false)
@@ -414,15 +414,15 @@ function Dialog({
     )
   } else if (modal.kind === 'publish') {
     const { device } = modal
-    const existing = ctx?.publications.find((p) => p.device === device.id && p.key === channel)
-    title = 'Опубликовать канал'
+    const existing = modal.pub
+    title = existing?'Изменить публикацию':'Опубликовать канал'
     action = ctx?.mqtt === 'online' ? 'Опубликовать' : ''
     body = (
       <>
         <p>{device.name} · MQTT Discovery</p>
         <label>
           Канал
-          <select name="key" value={channel} onChange={(e) => setChannel(e.target.value)}>
+          <select name="key" disabled={!!existing} value={channel} onChange={(e) => setChannel(e.target.value)}>
             {device.channels.map((r) => (
               <option key={r.key} value={r.key}>
                 {modal.labels[r.key]}
@@ -446,6 +446,7 @@ function Dialog({
           device={device}
           templates={ctx?.templates || {}}
           ready={setCanPublish}
+          existing={existing}
         />
         {action ? (
           <>
@@ -559,29 +560,23 @@ function App() {
       const discovery = api<Candidate[]>('discovery').then((list) =>
         setFound(list.sort((a, b) => a.ip.localeCompare(b.ip, 'en', { numeric: true }))),
       )
-      await Promise.all([discovery, checkAll()])
+      await discovery
     } catch (e) {
       setError(errorText(e))
     } finally {
       setScanning(false)
     }
   }
-  async function checkAll() {
-    const cards = await api<Device[]>('devices')
-    await Promise.all(
-      cards.map(async (d) => {
-        const updated = await checkDevice(d.id)
-        setDevices((current) => current.map((v) => (v.id === d.id ? updated : v)))
-      }),
-    )
-  }
-  async function active(d: Device, kind: 'operate' | 'publish' | 'password', project?: Summary) {
+  async function active(d: Device, kind: 'operate' | 'publish' | 'password'|'check', project?: Summary,pub?:Publication) {
     if (checking) return
     setChecking(d.id)
     try {
       const device = await checkDevice(d.id)
       setDevices((current) => current.map((v) => (v.id === device.id ? device : v)))
-      if (kind === 'publish') {
+      if(kind==='check'){
+        setNotice(device.health?.detail||'Карточка обновлена')
+      }else if (kind === 'publish') {
+        if(!device.channels.length||pub&&!device.channels.some(c=>c.key===pub.key))throw Error('Канал недоступен в текущей RAM.')
         const { boardOf, drivers, pinName } = await import('./logic')
         const [draft, boards] = project
           ? await Promise.all([api<Project>(`projects/${project.id}`), api<Boards>('boards')])
@@ -599,7 +594,7 @@ function App() {
               .join(' · '),
           ]),
         )
-        setModal({ kind, device, labels })
+        setModal({ kind, device, labels,pub })
       } else if (kind === 'password') {
         if (device.health?.state !== 'factory') {
           setNotice(device.health?.detail || 'Обновите карточку контроллера.')
@@ -634,7 +629,7 @@ function App() {
   useEffect(() => {
     if (edit || modal) return
     const entered = () => {
-      if (!document.hidden) checkAll().catch((e) => setConnectionError(errorText(e)))
+      if (!document.hidden) refresh().catch((e) => setConnectionError(errorText(e)))
     }
     document.addEventListener('visibilitychange', entered)
     return () => document.removeEventListener('visibilitychange', entered)
@@ -803,7 +798,9 @@ function App() {
     } else if (modal.kind === 'publish') {
       const result = await api<{ default: boolean }>(`devices/${modal.device.id}/publish`, {
         ...auth,
-        key: values.key,
+        key: modal.pub?.key||values.key,
+        publication_id:modal.pub?.id,
+        state_topic:values.state_topic,
         template: values.template,
         subpath: values.subpath,
         allow_manual: data.has('allow_manual'),
@@ -814,7 +811,7 @@ function App() {
       if (result.default) message += ' Вход с заводским паролем. Смените его на карточке.'
     } else if (modal.kind === 'remove') {
       await api(
-        `devices/${modal.device.id}/publications/${encodeURIComponent(modal.pub.key)}`,
+        `devices/${modal.device.id}/publications/${modal.pub.id}`,
         undefined,
         'DELETE',
       )
@@ -837,7 +834,6 @@ function App() {
           back={() => {
             setEdit(undefined)
             refresh()
-              .then(checkAll)
               .catch((e) => setConnectionError(errorText(e)))
           }}
         />
@@ -1006,10 +1002,23 @@ function App() {
                   )}
                   {d.health?.state === 'error' && <div className="error">{d.health.detail}</div>}
                   {pubs.map((pub) => (
-                    <div className="publication" key={pub.key}>
+                    <div className="publication" key={pub.id}>
+                      <a href={`/config/entities?search=${encodeURIComponent(pub.entity||pub.name)}`} target="_blank" rel="noopener"
+                        title={pub.entity?`Открыть ${pub.entity} в HA`:'Найти в HA · ожидается запись реестра'}
+                        onClick={e=>{
+                          if(!pub.entity||e.metaKey||e.ctrlKey||e.shiftKey)return
+                          try{
+                            const ha=window.top?.document.querySelector('home-assistant')
+                            if(ha){
+                              ha.dispatchEvent(new CustomEvent('hass-more-info',{detail:{entityId:pub.entity},bubbles:true,composed:true}))
+                              e.preventDefault()
+                            }
+                          }catch{/* Cross-origin embedding: use the HA search link. */}
+                        }}>
                       <strong>
                         <Lightbulb />
                         {pub.name}
+                        <small>{pub.key} · {pub.state_topic||'Только команда'}</small>
                       </strong>
                       <span>{pubLabel[pub.action]}</span>
                       <span>
@@ -1017,8 +1026,10 @@ function App() {
                           ? 'Нет связи с платой'
                           : pub.value
                             ? `Статус MQTT: ${pub.value}`
-                            : 'Нет статуса канала'}
+                            : pub.state_topic?'Ждём значение MQTT':'Без обратной связи'}
                       </span>
+                      </a>
+                      <button className="secondary" disabled={!!checking||!pub.settings||pub.action==='other'||pub.action==='remove'} onClick={()=>active(d,'publish',project,pub)}>Изменить</button>
                       <button
                         className="icon"
                         aria-label={`Удалить ${pub.name}`}
@@ -1046,6 +1057,7 @@ function App() {
                       <Cpu />
                       {checking === d.id ? 'Проверка…' : 'Управление'}
                     </button>
+                    <button disabled={!!checking} onClick={()=>active(d,'check')}><RefreshCw/> Проверить HTTP</button>
                     <button onClick={() => setModal({ kind: 'logs', device: d, devices })}>
                       <Radio />
                       Журнал
