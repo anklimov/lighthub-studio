@@ -9,6 +9,7 @@ from lighthub_core.channels import TEMPLATES, render
 from lighthub_core.controller import Snapshot, channels, decode
 from lighthub_core.maintenance import portal, push_revision
 from lighthub_core.network import Network
+from lighthub_core.store import Store
 from studio.api import create_app
 from studio.homeassistant import HomeAssistant
 
@@ -101,6 +102,82 @@ def test_mqtt_index_and_profiles(tmp_path):
     assert render(items[20])[1]["state_topic"] == "myhome/s_out/k20/set"
 
 
+def test_access_checks_keep_history_and_recover_after_reset(tmp_path, monkeypatch):
+    info = {
+        "api": 1,
+        "mac": MAC,
+        "mpu": "due",
+        "fw": "demo",
+        "active": 0,
+        "busy": 0,
+        "stored": "absent",
+    }
+    store = Store(tmp_path)
+    auth = ("arduino", "saved-login")
+    device = store.save(Snapshot(info, None, None), "Test", "192.0.2.83", 80, auth)
+    history = store.history(device)
+    received = []
+
+    def board(request):
+        assert request.method == "GET"
+        if state == "offline":
+            raise httpx.ConnectError("offline")
+        if request.url.path == "/":
+            assert "authorization" not in request.headers
+            mac = "001122334466" if state == "other" else MAC
+            return httpx.Response(301, headers={"Location": f"/?mac={mac}"})
+        received.append(request.headers["authorization"])
+        if received[-1] != "Basic " + b64encode(f"arduino:{state}".encode()).decode():
+            return httpx.Response(401)
+        return httpx.Response(200, stream=httpx.ByteStream(json.dumps(info).encode()))
+
+    async def no_wait(_):
+        pass
+
+    monkeypatch.setattr(httpx, "AsyncHTTPTransport", lambda **kw: httpx.MockTransport(board))
+    monkeypatch.setattr(asyncio, "sleep", no_wait)
+    state = "offline"
+
+    async def scenario():
+        nonlocal state
+        app = create_app(tmp_path, {"site_username": "different", "site_password": "private-site"})
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app, client=("172.30.32.2", 1234)),
+            base_url=f"http://studio/api/v1/devices/{device}/",
+            headers={"X-LightHub-Studio": "1"},
+        ) as client:
+            for state, expected in [
+                ("offline", "offline"),
+                ("other", "error"),
+                ("unknown", "error"),
+                (auth[1], "online"),
+            ]:
+                result = (await client.post("check")).json()
+                assert result["health"]["state"] == expected
+                assert store.credentials(store.get(device)) == auth
+                if state in ("offline", "other"):
+                    assert not received
+            state = "password"
+            info.update(fw="reflashed")
+            result = (await client.post("check")).json()
+            assert result["health"]["state"] == "factory"
+            assert result["snapshot"]["fw"] == "reflashed"
+            assert store.credentials(store.get(device)) == ("arduino", state)
+            mismatch = await client.post(
+                "operate",
+                json={
+                    "action": "otapwd",
+                    "saved": True,
+                    "use_site": True,
+                    "snapshot": result["snapshot"]["id"],
+                },
+            )
+            assert mismatch.status_code == 409 and "Логин" in mismatch.text
+            assert store.history(device) == history
+
+    asyncio.run(scenario())
+
+
 def test_manage_controller_via_ingress(tmp_path, monkeypatch):
     info = {
         "api": 1,
@@ -117,20 +194,24 @@ def test_manage_controller_via_ingress(tmp_path, monkeypatch):
     }
     writes = []
     flash = RAW
-    current = "password"
+    current = "factory-test"
     pending = None
     corrupt = False
     boot_reads = 0
+    reset_on_post = False
 
     def board(request):
-        nonlocal flash, current, pending, boot_reads
+        nonlocal flash, current, pending, boot_reads, reset_on_post
         path = request.url.path
         if path == "/":
             if boot_reads:
                 boot_reads -= 1
                 return httpx.Response(503)
             return httpx.Response(301, headers={"Location": f"/?mac={MAC}"})
-        token = b64encode(("arduino:" + current).encode()).decode()
+        if reset_on_post and request.method == "POST":
+            reset_on_post = False
+            current = "factory-test"
+        token = b64encode(("board:" + current).encode()).decode()
         if request.headers["authorization"] != "Basic " + token:
             return httpx.Response(401)
         if request.method == "GET":
@@ -150,7 +231,7 @@ def test_manage_controller_via_ingress(tmp_path, monkeypatch):
             info["etag"] = info["saved_etag"]
             boot_reads = 8
         elif path == "/sketch":
-            current = "password"
+            current = "factory-test"
             flash = RAW
             info.update(fw="after-ota", get=1, etag="portal", saved_etag="portal")
             boot_reads = 2
@@ -167,7 +248,7 @@ def test_manage_controller_via_ingress(tmp_path, monkeypatch):
     monkeypatch.setattr(asyncio, "sleep", no_wait)
 
     async def scenario():
-        nonlocal corrupt, current, flash
+        nonlocal corrupt, current, flash, reset_on_post
         app = create_app(
             tmp_path,
             {
@@ -175,6 +256,10 @@ def test_manage_controller_via_ingress(tmp_path, monkeypatch):
                 "mqtt_username": "user",
                 "mqtt_password": "from-ha",
                 "portal_url": "http://lighub.com/cnf/",
+                "factory_username": "board",
+                "factory_password": "factory-test",
+                "site_username": "board",
+                "site_password": "site-private",
             },
         )
         async with httpx.AsyncClient(
@@ -187,8 +272,7 @@ def test_manage_controller_via_ingress(tmp_path, monkeypatch):
                 "ip": "192.0.2.83",
                 "mac": MAC,
                 "name": "Test",
-                "username": "arduino",
-                "password": "password",
+                "automatic": True,
                 "remember": True,
                 "source": "file",
                 "text": RAW.decode().replace("22]", "23]"),
@@ -208,6 +292,19 @@ def test_manage_controller_via_ingress(tmp_path, monkeypatch):
                 )
 
             origin = (await client.get(path + "/snapshots")).json()[0]["id"]
+            checked = await client.post(path + "/check")
+            assert checked.json()["health"]["state"] == "factory"
+            assert (
+                "site-private" not in checked.text
+                and "factory-test" not in (await client.get("context")).text
+            )
+            assert (await client.delete(f"projects/{pid}?revision=1")).status_code == 409
+            standalone = (
+                await client.post("projects", json={"name": "Spare", "source": "empty"})
+            ).json()["id"]
+            assert (await client.delete(f"projects/{standalone}?revision=2")).status_code == 409
+            assert (await client.delete(f"projects/{standalone}?revision=1")).status_code == 200
+            assert (await client.get(f"projects/{standalone}")).status_code == 404
             assert (await operate("push", project=pid, revision=1)).status_code == 409
             assert (await operate("firmware", image="YWJj", mpu="due")).status_code == 400
             assert not writes
@@ -247,18 +344,42 @@ def test_manage_controller_via_ingress(tmp_path, monkeypatch):
             assert result.json()["default"] and result.json()["mqtt"]
             assert flash == RAW and writes[-1][0] == "/sketch"
             assert (await operate("otapwd", new_password="other-password")).status_code == 200
-            # External flashing: permit the changed revisions only for a new snapshot.
-            current = "password"
+            # External flashing: the old login is rejected, with new portal revisions.
+            current = "factory-test"
             info.update(fw="usb", etag="factory", saved_etag="factory")
             count = len(writes)
-            assert (await operate("deploy", project=pid, revision=3)).status_code == 403
+            history = (await client.get(path + "/snapshots")).json()
+            result = await operate("deploy", project=pid, revision=3, apply=False, backup=False)
+            assert result.json()["default"] and "заводским" in result.json()["message"]
+            assert writes[count:] == [("/config.json", flash)]
+            assert info["etag"] == "factory" and info["saved_etag"] == push_revision(flash)
+            assert (await client.get(path + "/snapshots")).json() == history
+            assert (await operate("load", backup=False)).status_code == 200
+            assert info["etag"] == info["saved_etag"]
+            assert (await client.get(path + "/snapshots")).json() == history
+            assert (await operate("otapwd", use_site=True, backup=True)).status_code == 200
+            assert current == "site-private"
+            assert (await client.post(path + "/check")).json()["health"]["site"]
+            reset_on_post = True
+            result = await operate("log", backup=False)
+            assert result.json()["default"] and writes[-1][0] == "/command/log"
+            assert len((await client.get(path + "/snapshots")).json()) == len(history) + 1
+            assert (await client.get("context")).json()["backups"] == {
+                "deploy": False,
+                "load": False,
+                "otapwd": True,
+                "log": False,
+            }
+            count = len(writes)
             assert (await client.post(path + "/readopt", json={})).json() == {
                 "default": True,
                 "mqtt": True,
             }
             assert (await client.get("projects/" + pid)).json() == draft
             assert len(writes) == count
+            history = (await client.get(path + "/snapshots")).json()
             assert (await operate("deploy", project=pid, revision=3)).status_code == 200
+            assert (await client.get(path + "/snapshots")).json() == history
             assert flash == RAW.replace(b"22]", b"24]")
             corrupt = True
             assert (await operate("push", project=pid, revision=2)).status_code == 409

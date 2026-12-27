@@ -1,6 +1,7 @@
 import asyncio
 import base64
 import sqlite3
+from collections import defaultdict
 from contextlib import asynccontextmanager, suppress
 from pathlib import Path
 from typing import Annotated, Literal
@@ -14,12 +15,12 @@ from lighthub_core import StudioError
 from lighthub_core.broker import Broker
 from lighthub_core.channels import TEMPLATES, render
 from lighthub_core.controller import (
-    FACTORY_AUTH,
-    capture,
+    ControllerAccess,
+    LoginRejected,
+    Unreachable,
     channels,
     connection,
     decode,
-    reconnect,
 )
 from lighthub_core.maintenance import maintain, portal
 from lighthub_core.network import Network
@@ -50,8 +51,11 @@ class Access(BaseModel):
     username: str = Field(default="", max_length=64, pattern=r"^[^:\r\n]*$")
     password: SecretStr = Field(default=SecretStr(""), max_length=128)
     saved: bool = False
+    automatic: bool = False
 
     def credentials(self, store, row):
+        if self.automatic:
+            return None
         if self.saved and row:
             return store.credentials(row)
         if not self.username:
@@ -79,21 +83,36 @@ class Publish(Access, Selection):
     allow_manual: bool = False
 
 
+Action = Literal[
+    "reboot",
+    "load",
+    "get",
+    "log",
+    "pwd",
+    "otapwd",
+    "push",
+    "deploy",
+    "restore",
+    "firmware",
+]
+
+
+class Preference(BaseModel):
+    action: Action | Literal["readopt"]
+    backup: bool
+
+
+class Readopt(BaseModel):
+    backup: bool | None = None
+
+
 class Operation(Access):
     snapshot: str
-    action: Literal[
-        "reboot",
-        "load",
-        "get",
-        "log",
-        "pwd",
-        "otapwd",
-        "push",
-        "deploy",
-        "restore",
-        "firmware",
-    ]
+    action: Action
     new_password: SecretStr = SecretStr("")
+    use_site: bool = False
+    apply: bool = True
+    backup: bool | None = None
     serial: int = Field(default=7, ge=0, le=9)
     udp: int = Field(default=0, ge=0, le=9)
     server: str = Field(default="", max_length=31)
@@ -150,6 +169,69 @@ def create_app(path, options, dev=False):
     operations = asyncio.Lock()
     transfers = asyncio.Lock()
     scan_task = None
+    locks = defaultdict(asyncio.Lock)
+    health = {}
+    probes = asyncio.Semaphore(4)
+
+    def device_lock(device):
+        return locks[store.get(device)["mac"]]
+
+    def session(row, data=None):
+        saved = store.credentials(row) if row["auth"] else None
+        pending = store.pending(row["id"])
+        auth = data.credentials(store, row) if data and not data.saved else pending or saved
+        return ControllerAccess(
+            network,
+            row,
+            options,
+            auth,
+            mpu=store.snapshot(row["id"]).info["mpu"],
+            previous=saved if auth == pending else None,
+        )
+
+    def record(access):
+        row = access.row
+        device = row["id"]
+        if not access.verified:
+            return
+        pending = store.pending(device)
+        # A board can still accept the old (including factory) password until
+        # reboot. Passive checks must not discard the pending replacement.
+        if access.auth == pending or (
+            not pending and row["auth"] and store.credentials(row) != access.auth
+        ):
+            store.set_credentials(device, access.auth)
+        health[device] = {
+            "state": "factory" if access.default else "online",
+            "detail": "Заводской доступ. Рекомендуется сменить пароль."
+            if access.default
+            else "Доступ проверен",
+            "site": access.auth == access.site,
+        }
+
+    @asynccontextmanager
+    async def connected(row, data):
+        access = session(row, data)
+        try:
+            yield access
+        except StudioError as exc:
+            if isinstance(exc, (Unreachable, LoginRejected)):
+                access.verified = False
+                health[row["id"]] = {
+                    "state": "offline" if isinstance(exc, Unreachable) else "error",
+                    "detail": exc.message,
+                }
+            if access.default:
+                raise StudioError("Вход с заводским паролем. " + exc.message, exc.status) from None
+            raise
+        finally:
+            record(access)
+
+    def backup_enabled(action, backup):
+        if backup is not None:
+            store.prefer(action, backup)
+            return backup
+        return store.preferences().get(action, action not in ("log", "reboot", "pwd", "otapwd"))
 
     @asynccontextmanager
     async def lifespan(app):
@@ -210,11 +292,59 @@ def create_app(path, options, dev=False):
             "sync_failed": broker.sync_failed,
             "portal": portal_url,
             "templates": TEMPLATES,
+            "site_configured": bool(options.get("site_password")),
+            "backups": store.preferences(),
         }
 
     @app.get("/api/v1/devices")
     async def devices():
-        return store.devices()
+        return [dict(d, health=health.get(d["id"])) for d in store.devices()]
+
+    @app.put("/api/v1/preferences/backup")
+    async def preference(data: Preference):
+        store.prefer(data.action, data.backup)
+
+    @app.post("/api/v1/devices/{device}/check")
+    async def check(device: str):
+        async with device_lock(device), probes:
+            row = store.get(device)
+            try:
+                access = session(row)
+                async with asyncio.timeout(23):
+                    now = await access.read(info_only=True, attempts=2)
+                    last = store.snapshot(device)
+                    if any(
+                        now.info.get(k) != last.info.get(k)
+                        for k in (
+                            "fw",
+                            "etag",
+                            "saved_etag",
+                            "active",
+                            "stored",
+                            "get",
+                            "save",
+                            "server",
+                            "uri",
+                        )
+                    ):
+                        snap = await access.read(attempts=3)
+                        store.save(
+                            snap,
+                            row["name"],
+                            row["ip"],
+                            row["port"],
+                            access.auth if row["auth"] else None,
+                            archive=False,
+                        )
+                    record(access)
+            except TimeoutError:
+                health[device] = {"state": "offline", "detail": "Нет ответа от платы."}
+            except StudioError as exc:
+                health[device] = {
+                    "state": "offline" if isinstance(exc, Unreachable) else "error",
+                    "detail": exc.message,
+                }
+            return dict(store.devices(device)[0], health=health[device])
 
     @app.get("/api/v1/projects")
     async def listing():
@@ -233,6 +363,11 @@ def create_app(path, options, dev=False):
     @app.get("/api/v1/projects/{pid}")
     async def read_project(pid: str, revision: int | None = None):
         return projects.read(pid, revision)
+
+    @app.delete("/api/v1/projects/{pid}")
+    async def delete_project(pid: str, revision: int):
+        async with operations:
+            projects.delete(pid, revision)
 
     @app.post("/api/v1/projects/{pid}/backup")
     async def backup(pid: str, data: Transfer):
@@ -285,18 +420,22 @@ def create_app(path, options, dev=False):
     async def adopt(mac: str, data: Import):
         if not data.mac or data.mac != mac:
             raise StudioError("Сверьте MAC контроллера.", 409)
-        async with operations:
+        async with operations, locks[mac]:
             existing = next((d for d in store.devices() if d["mac"] == mac), None)
             row = store.get(existing["id"]) if existing else None
             pending = store.pending(row["id"]) if row else None
             auth = pending if pending and data.saved else data.credentials(store, row)
             ip = await network.manual(data.ip)
-            if existing and (data.saved or auth == FACTORY_AUTH):
-                snap, auth = await reconnect(network, ip, data.port, mac, auth)
-            else:
-                snap = await capture(network, ip, data.port, mac, auth)
-            if existing and existing["snapshot"]["mpu"] != snap.info["mpu"]:
-                raise StudioError("Устройство с этим MAC имеет другой MPU.", 409)
+            access = ControllerAccess(
+                network,
+                {"ip": ip, "port": data.port, "mac": mac},
+                options,
+                auth,
+                mpu=existing["snapshot"]["mpu"] if existing else None,
+                previous=store.credentials(row) if pending and row["auth"] and data.saved else None,
+            )
+            snap = await access.read(attempts=12 if existing else 1)
+            auth = access.auth
             if data.source == "portal":
                 data.text = await portal(portal_url, mac)
             if data.source == "file":
@@ -308,11 +447,13 @@ def create_app(path, options, dev=False):
                 data.port,
                 auth if data.remember or auth == pending else None,
             )
-            if pending and (auth == pending or auth == FACTORY_AUTH):
+            if pending and (auth == pending or access.default):
                 store.set_credentials(device, auth if data.remember or auth == pending else None)
+            access.row = store.get(device)
+            record(access)
             result = {
                 "id": device,
-                "default": auth == FACTORY_AUTH,
+                "default": access.default,
                 "mqtt": bool(ha.mqtt_password(snap)),
             }
             if data.source:
@@ -331,27 +472,31 @@ def create_app(path, options, dev=False):
             return result
 
     @app.post("/api/v1/devices/{device}/readopt")
-    async def readopt(device: str):
-        async with operations:
+    async def readopt(device: str, data: Readopt | None = None):
+        async with operations, device_lock(device):
             row = store.get(device)
-            prev = store.snapshot(device)
-            auth = store.pending(device) or (
-                store.credentials(row) if row["auth"] else FACTORY_AUTH
+            access = session(row)
+            snap = await access.read(attempts=12)
+            store.save(
+                snap,
+                row["name"],
+                row["ip"],
+                row["port"],
+                access.auth,
+                archive=backup_enabled("readopt", data.backup if data else None),
             )
-            snap, auth = await reconnect(network, row["ip"], row["port"], row["mac"], auth)
-            if snap.info["mpu"] != prev.info["mpu"]:
-                raise StudioError("MPU не совпадает. Проверьте устройство.", 409)
-            store.save(snap, row["name"], row["ip"], row["port"], auth)
-            store.set_credentials(device, auth)
+            store.set_credentials(device, access.auth)
+            record(access)
             return {
-                "default": auth == FACTORY_AUTH,
+                "default": access.default,
                 "mqtt": bool(ha.mqtt_password(snap)),
             }
 
     @app.delete("/api/v1/devices/{device}")
     async def delete(device: str):
-        async with operations, broker.lock:
+        async with operations, device_lock(device), broker.lock:
             store.forget_device(device)
+            health.pop(device, None)
 
     @app.get("/api/v1/devices/{device}/logs")
     async def log_view(device: str):
@@ -359,22 +504,23 @@ def create_app(path, options, dev=False):
 
     @app.post("/api/v1/devices/{device}/operate")
     async def operate(device: str, data: Operation):
-        async with operations:
+        async with operations, device_lock(device):
             row = store.get(device)
-            auth = data.credentials(store, row)
             try:
                 image = base64.b64decode(data.image, validate=True)
             except ValueError:
                 raise StudioError("Неверный формат образа.") from None
-            message = await maintain(store, projects, network, ha, row, auth, data, image)
-            result = {"message": message}
-            if data.action == "firmware":
-                updated = store.get(device)
-                result.update(
-                    default=bool(updated["auth"]) and store.credentials(updated) == FACTORY_AUTH,
-                    mqtt=bool(ha.mqtt_password(store.snapshot(device))),
-                )
-            return result
+            data.backup = backup_enabled(data.action, data.backup)
+            async with connected(row, data) as access:
+                message = await maintain(store, projects, access, ha, data, image)
+                if access.default:
+                    message += " Вход с заводским паролем. Смените его на карточке контроллера."
+                return {
+                    "message": message,
+                    "default": access.default,
+                    "mqtt": data.action == "firmware"
+                    and bool(ha.mqtt_password(store.snapshot(device))),
+                }
 
     @app.get("/api/v1/devices/{device}/snapshots")
     async def history(device: str):
@@ -382,7 +528,8 @@ def create_app(path, options, dev=False):
 
     @app.delete("/api/v1/devices/{device}/access/http")
     async def forget(device: str):
-        async with operations:
+        async with operations, device_lock(device):
+            health.pop(device, None)
             with store.db:
                 store.db.execute("UPDATE device SET auth=NULL WHERE id=?", (device,))
                 store.db.execute("DELETE FROM pending_access WHERE device=?", (device,))
@@ -416,17 +563,17 @@ def create_app(path, options, dev=False):
 
     @app.post("/api/v1/devices/{device}/publish")
     async def publish(device: str, data: Publish):
-        async with operations:
+        async with operations, device_lock(device):
             row = store.get(device)
-            last = store.history(device, 1)[0]
+            last = store.snapshot(device).info
             relay = selected(device, data)
-            auth = data.credentials(store, row)
-            snap = await capture(network, row["ip"], row["port"], row["mac"], auth)
+            async with connected(row, data) as access:
+                snap = await access.read()
             now = snap.summary()
             if (
                 not snap.ram
                 or relay not in channels(decode(snap.ram), snap.info)
-                or any(now[k] != last[k] for k in ("etag", "mpu", "fw"))
+                or any(now[k] != last.get(k) for k in ("etag", "mpu", "fw"))
             ):
                 raise StudioError(
                     "Ревизия или параметры канала изменились. Сделайте новый снимок.",
@@ -441,6 +588,7 @@ def create_app(path, options, dev=False):
                 data.subpath,
                 data.allow_manual,
             )
+            return {"default": access.default}
 
     @app.delete("/api/v1/devices/{device}/publications/{key}")
     async def remove(device: str, key: str):

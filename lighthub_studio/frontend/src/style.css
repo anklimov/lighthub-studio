@@ -214,6 +214,41 @@ i.online {
   background: #13af80;
   box-shadow: 0 0 0 3px #14b77b18;
 }
+.controller-health {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  margin-top: 5px;
+}
+.controller-health i {
+  width: 9px;
+  height: 9px;
+  flex-shrink: 0;
+}
+.controller-health i.offline {
+  background: #94a3b8;
+}
+.controller-health i.fault {
+  background: #dc3545;
+}
+.controller-health i.factory {
+  background: #edb120;
+}
+.access-warning {
+  color: #855500;
+  background: #fff7d9;
+  padding: 9px;
+  border-radius: 8px;
+}
+.project-entry {
+  display: flex;
+  align-items: center;
+  gap: 3px;
+}
+.site-result {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
 main {
   padding: 42px 0 28px;
 }

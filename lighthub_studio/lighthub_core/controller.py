@@ -22,6 +22,10 @@ class LoginRejected(StudioError):
     """The identified controller explicitly returned HTTP 401."""
 
 
+class Unreachable(StudioError):
+    """Transport did not respond."""
+
+
 def unique(pairs):
     result = dict(pairs)
     if len(result) != len(pairs):
@@ -192,12 +196,12 @@ async def connection(network, ip, port, mac):
                 name = query.get("name", ["LightHub"])[0][:63]
             yield client, {"mac": actual, "ip": ip, "port": port, "name": name}
     except (TimeoutError, httpx.HTTPError, OSError):
-        raise StudioError(
+        raise Unreachable(
             "Нет ответа от платы. Проверьте питание, адрес и интерфейс.", 502
         ) from None
 
 
-async def capture(network, ip, port, mac, auth):
+async def capture(network, ip, port, mac, auth, *, info_only=False):
     async with connection(network, ip, port, mac) as (client, _):
 
         async def read(path, limit=262144):
@@ -236,6 +240,8 @@ async def capture(network, ip, port, mac, auth):
             return v
 
         before = await info()
+        if info_only:
+            return Snapshot(before, None, None)
         flash = await read("/config.json") if before["stored"] == "present" else None
         ram = await read("/ram/") if before["active"] else None
         if before != await info():
@@ -243,21 +249,73 @@ async def capture(network, ip, port, mac, auth):
         return Snapshot(before, flash, ram)
 
 
-async def reconnect(network, ip, port, mac, auth, *, attempts=12):
-    """Only during re-adoption: retry a busy boot, or use factory login after a 401."""
-    deadline = asyncio.get_running_loop().time() + 40
-    for attempt in range(attempts):
-        try:
-            return await capture(network, ip, port, mac, auth), auth
-        except LoginRejected:
-            if auth == FACTORY_AUTH or attempt == attempts - 1:
-                raise
-            auth = FACTORY_AUTH
-        except StudioError as exc:
-            if (
-                (not isinstance(exc, ReadingChanged) and exc.status != 502)
-                or attempt == attempts - 1
-                or asyncio.get_running_loop().time() >= deadline
-            ):
-                raise
-            await asyncio.sleep(2)
+class ControllerAccess:
+    """Resolve access once per operation, including reconnects after a reset."""
+
+    def __init__(self, network, row, options, auth=None, *, mpu=None, previous=None):
+        self.network = network
+        self.row = row
+        self.mpu = mpu
+        self.factory = (
+            options.get("factory_username") or FACTORY_AUTH[0],
+            options.get("factory_password") or FACTORY_AUTH[1],
+        )
+        self.site = (
+            (options.get("site_username") or self.factory[0], options["site_password"])
+            if options.get("site_password")
+            else None
+        )
+        self.auth = auth or self.site or self.factory
+        if any(
+            ":" in a[0] or not a[0].isascii() or not a[1].isascii() or not a[0].isprintable()
+            for a in (self.auth, self.factory, self.site)
+            if a
+        ):
+            raise StudioError("Проверьте реквизиты HTTP/OTA. Нужен логин и пароль ASCII.")
+        self.previous = previous
+        self.verified = False
+
+    @property
+    def default(self):
+        return self.verified and self.auth == self.factory
+
+    async def read(self, *, info_only=False, attempts=1):
+        # A rejected login is the only reason to change credentials. Never try
+        # another pair after a different MAC, malformed reply or transport error.
+        candidates = list(
+            dict.fromkeys(a for a in (self.auth, self.previous, self.site, self.factory) if a)
+        )
+        deadline = asyncio.get_running_loop().time() + 40
+        for attempt in range(attempts):
+            try:
+                while candidates:
+                    try:
+                        snap = await capture(
+                            self.network,
+                            self.row["ip"],
+                            self.row["port"],
+                            self.row["mac"],
+                            candidates[0],
+                            info_only=info_only,
+                        )
+                    except LoginRejected:
+                        candidates.pop(0)
+                        if not candidates:
+                            self.verified = False
+                            raise
+                        continue
+                    if self.mpu and snap.info["mpu"] != self.mpu:
+                        raise StudioError("Устройство с этим MAC имеет другой MPU.", 409)
+                    self.mpu = snap.info["mpu"]
+                    self.auth = candidates[0]
+                    self.verified = True
+                    self.previous = None
+                    return snap
+            except StudioError as exc:
+                if (
+                    (not isinstance(exc, ReadingChanged) and exc.status != 502)
+                    or attempt == attempts - 1
+                    or asyncio.get_running_loop().time() >= deadline
+                ):
+                    raise
+                await asyncio.sleep(2)

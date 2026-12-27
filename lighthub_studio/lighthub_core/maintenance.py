@@ -1,4 +1,4 @@
-"""Named controller operations. Read before writes, never retry writes automatically."""
+"""Named controller operations. Never replay a write with an uncertain result."""
 
 import asyncio
 import re
@@ -9,16 +9,14 @@ import httpx
 
 from . import StudioError
 from .controller import (
-    FACTORY_AUTH,
+    LoginRejected,
     ReadingChanged,
-    capture,
     connection,
     decode,
-    reconnect,
 )
 from .document import TOKEN
 from .network import valid_mac
-from .projects import BOARDS, check_baseline
+from .projects import BOARDS, check_baseline, hardware_from_info
 
 
 async def portal(base, mac):
@@ -100,30 +98,34 @@ def push_revision(raw):
     return f"p-{value:08x}"
 
 
-async def read_device(network, row, auth):
-    return await capture(network, row["ip"], row["port"], row["mac"], auth)
-
-
 async def send(network, row, auth, path, body=b""):
     async with (
         connection(network, row["ip"], row["port"], row["mac"]) as (client, _),
         client.stream("POST", path, auth=auth, content=body, timeout=100) as response,
     ):
+        if response.status_code == 401:
+            raise LoginRejected(f"{path}: контроллер отклонил доступ.", 403)
         if response.status_code != 200:
             raise StudioError(
                 f"{path}: HTTP {response.status_code}. Проверьте состояние платы.", 502
             )
 
 
-async def maintain(store, projects, network, ha, row, auth, request, image=None):
+async def maintain(store, projects, access, ha, request, image=None):
+    row = access.row
     device = row["id"]
     action = request.action
     if row["latest"] != request.snapshot:
         raise StudioError("Обновите карточку контроллера.", 409)
     last = store.snapshot(device)
-    before = await read_device(network, row, auth)
-    if any(last.info.get(k) != before.info.get(k) for k in ("mpu", "fw", "etag", "saved_etag")):
-        raise StudioError("Состояние платы изменилось. Сделайте новый снимок.", 409)
+    original = access.auth
+    before = await access.read(attempts=3)
+    if any(last.info.get(k) != before.info.get(k) for k in ("fw", "etag", "saved_etag")) and not (
+        access.default and original != access.auth and action in ("deploy", "push", "otapwd")
+    ):
+        raise StudioError(
+            "Состояние платы изменилось. Обновите карточку и повторите операцию.", 409
+        )
     info = before.info
     data = b""
     path = "/command/" + action
@@ -136,8 +138,21 @@ async def maintain(store, projects, network, ha, row, auth, request, image=None)
             raise StudioError("Нет совместимых реквизитов MQTT в HA.")
         data = (password + "\n").encode()
     elif action == "otapwd":
-        password = request.new_password.get_secret_value()
-        if not re.fullmatch(r"[!-~]{8,15}", password) or password == auth[1]:
+        if request.use_site:
+            if not access.site:
+                raise StudioError("Задайте пароль сайта в настройках Studio.")
+            if access.site[0] != access.auth[0]:
+                raise StudioError(
+                    "Логин HTTP/OTA задан в прошивке. Логин сайта не совпадает с логином платы.",
+                    409,
+                )
+            if access.site == access.auth:
+                store.set_credentials(device, access.auth)
+                return "Доступ сайта уже действует."
+            password = access.site[1]
+        else:
+            password = request.new_password.get_secret_value()
+        if not re.fullmatch(r"[!-~]{8,15}", password) or password == access.auth[1]:
             raise StudioError("Нужен новый пароль: 8–15 знаков ASCII без пробелов.")
         if store.pending(device):
             raise StudioError("Сначала проверьте доступ после предыдущей смены пароля.")
@@ -178,7 +193,7 @@ async def maintain(store, projects, network, ha, row, auth, request, image=None)
             board = projects.read(request.project, request.revision)["board"]
             if board and info["mpu"] not in BOARDS["profiles"][board]["mpu"]:
                 raise StudioError("Шаблон проекта не подходит для MPU контроллера.", 409)
-            check_baseline(doc, board, projects.hardware({"device": device}))
+            check_baseline(doc, board, hardware_from_info(info))
             data = "".join(TOKEN.findall(raw.decode())).encode()
         else:
             saved = store.db.execute(
@@ -202,18 +217,51 @@ async def maintain(store, projects, network, ha, row, auth, request, image=None)
     elif action != "reboot":
         raise StudioError("Неизвестная команда.")
 
-    def backup(snap):
-        store.save(snap, row["name"], row["ip"], row["port"], auth if row["auth"] else None)
+    def update(snap, archive=False):
+        store.save(
+            snap,
+            row["name"],
+            row["ip"],
+            row["port"],
+            access.auth if row["auth"] or action == "otapwd" and not archive else None,
+            archive=archive,
+        )
 
-    backup(before)
+    async def write(path, body=b"", expected=info):
+        try:
+            await send(access.network, row, access.auth, path, body)
+        except LoginRejected:
+            # Only an explicit 401 proves that the board did not execute this POST.
+            if access.default:
+                raise
+            access.auth = access.factory
+            access.verified = False
+            fresh = await access.read(info_only=True)
+            if not access.default or any(
+                fresh.info.get(k) != expected.get(k) for k in ("fw", "etag", "saved_etag")
+            ):
+                raise StudioError("Доступ или ревизия изменились. Обновите карточку.", 409)
+            if action == "otapwd":
+                raise StudioError(
+                    "Доступ сброшен. Повторите смену пароля с заводским доступом.", 409
+                )
+            await send(access.network, row, access.auth, path, body)
+
+    if request.backup:
+        update(before, True)
     if action == "otapwd":
         # ArduinoOTA caches Basic Auth at startup. Keep both until login succeeds.
         with store.db:
             store.db.execute(
                 "INSERT INTO pending_access VALUES(?,?)",
-                (device, store.seal(device + ":pending", (auth[0], password))),
+                (device, store.seal(device + ":pending", (access.auth[0], password))),
             )
-    await send(network, row, auth, path, data)
+    try:
+        await write(path, data)
+    except StudioError as exc:
+        if action == "otapwd" and exc.status in (403, 409):
+            store.set_credentials(device, original if row["auth"] else None)
+        raise
     if action in ("pwd", "log"):
         return (
             "Плата приняла команду "
@@ -221,20 +269,36 @@ async def maintain(store, projects, network, ha, row, auth, request, image=None)
             + (". Переподключение MQTT — после перезапуска." if action == "pwd" else ".")
         )
     if action == "otapwd":
-        await send(network, row, auth, "/command/reboot")
-        auth = store.pending(device)
+        await write("/command/reboot")
+        access.auth = store.pending(device)
+        access.verified = False
     if action in ("push", "deploy", "restore"):
-        written = await read_device(network, row, auth)
+        try:
+            written = await access.read(attempts=3)
+        except StudioError as exc:
+            raise StudioError(
+                f"Файл отправлен, запись во Flash не подтверждена. load не запущен. {exc.message}",
+                exc.status,
+            ) from None
         if (
             written.flash != data
             or written.info.get("saved_etag") != tag
             or written.info.get("get") != 0
         ):
             raise StudioError(
-                "Flash или ревизия не совпали. load не запущен. Проверьте историю снимков.",
+                "Flash или ревизия не совпали. load не запущен. Обновите карточку контроллера.",
                 409,
             )
-        await send(network, row, auth, "/command/load")
+        update(written)
+        if not request.apply:
+            return f"Flash: записано и проверено {len(data)} Б · {tag}. Команда load не отправлялась. Активная ревизия: {written.info.get('etag') or 'нет'}."
+        try:
+            await write("/command/load", expected=written.info)
+        except StudioError as exc:
+            raise StudioError(
+                f"Flash проверена · {tag}. Применение не подтверждено: {exc.message}",
+                exc.status,
+            ) from None
     restart = action in ("otapwd", "reboot", "firmware")
     # Due may temporarily stop serving the MAC redirect after load.
     # Retry only verification reads; never repeat the write or load.
@@ -244,12 +308,7 @@ async def maintain(store, projects, network, ha, row, auth, request, image=None)
         if asyncio.get_running_loop().time() >= deadline:
             break
         try:
-            if action == "firmware":
-                after, auth = await reconnect(
-                    network, row["ip"], row["port"], row["mac"], auth, attempts=2
-                )
-            else:
-                after = await read_device(network, row, auth)
+            after = await access.read()
         except StudioError as exc:
             if not isinstance(exc, ReadingChanged) and exc.status not in (502, 403):
                 raise
@@ -260,15 +319,18 @@ async def maintain(store, projects, network, ha, row, auth, request, image=None)
             if v.get("mpu") != info["mpu"]:
                 raise StudioError("MPU не совпадает.", 409)
             if action == "otapwd":
-                store.set_credentials(device, auth)
-                store.save(after, row["name"], row["ip"], row["port"], auth)
+                if access.auth != store.pending(device):
+                    access.auth = store.pending(device)
+                    access.verified = False
+                    await asyncio.sleep(2)
+                    continue
+                store.set_credentials(device, access.auth)
+                update(after)
                 return "Новый HTTP-пароль проверен и сохранён."
             if restart:
-                backup(after)
+                update(after)
                 if action == "firmware":
-                    store.set_credentials(
-                        device, auth if row["auth"] or auth == FACTORY_AUTH else None
-                    )
+                    store.set_credentials(device, access.auth if row["auth"] else None)
                 return f"Плата отвечает. Версия: {v['fw']}." + (
                     " Версия не изменилась."
                     if action == "firmware" and v["fw"] == info["fw"]
@@ -279,11 +341,18 @@ async def maintain(store, projects, network, ha, row, auth, request, image=None)
                 and (not tag or v.get("etag") == tag)
                 and (action != "get" or v.get("etag") != info.get("etag") or i >= 3)
             ):
-                backup(after)
+                update(after)
+                if action in ("push", "deploy", "restore"):
+                    return f"Flash: записано и проверено {len(data)} Б. Применено в RAM · {tag}."
                 if action == "get" and v.get("etag") == info.get("etag"):
                     return "Запрос отправлен. Ревизия не изменилась; проверьте журнал портала."
                 return f"Активная конфигурация: {v.get('etag') or 'без ETag'}."
         await asyncio.sleep(2.5)
+    if action in ("push", "deploy", "restore"):
+        raise StudioError(
+            f"Flash проверена · {tag}. После load активная ревизия не подтверждена. Проверьте состояние платы.",
+            502,
+        )
     raise StudioError(
         "Команда отправлена, результат не подтверждён. Проверьте доступ и снимки.", 502
     )

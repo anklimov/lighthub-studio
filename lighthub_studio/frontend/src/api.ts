@@ -23,6 +23,7 @@ export type Device = Candidate & {
   remembered: number
   channels: Channel[]
   pending: boolean
+  health?: { state: 'online' | 'factory' | 'offline' | 'error'; detail: string; site?: boolean }
   portal: { server: string; uri: string; get: number; save: number }
 }
 export type Publication = {
@@ -35,6 +36,8 @@ export type Publication = {
   name: string
 }
 export type Context = {
+  site_configured: boolean
+  backups: Record<string, boolean>
   portal: string
   templates: Record<string, string>
   dev: boolean
@@ -43,6 +46,7 @@ export type Context = {
   publications: Publication[]
   sync_failed: boolean
 }
+export const checkDevice = (id: string) => api<Device>(`devices/${id}/check`, {})
 
 export async function api<T>(path: string, data?: object, method = data ? 'POST' : 'GET'): Promise<T> {
   const res = await fetch(`./api/v1/${path}`, {

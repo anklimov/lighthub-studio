@@ -35,6 +35,13 @@ class Store:
                 summary BLOB, info BLOB, flash BLOB, ram BLOB
             );
             CREATE INDEX IF NOT EXISTS history ON snapshot(device, created DESC);
+            CREATE TABLE IF NOT EXISTS live_state (
+                device TEXT PRIMARY KEY REFERENCES device ON DELETE CASCADE,
+                sid TEXT UNIQUE REFERENCES snapshot ON DELETE CASCADE
+            );
+            CREATE TABLE IF NOT EXISTS operation_options (
+                action TEXT PRIMARY KEY, backup INTEGER NOT NULL
+            );
             CREATE TABLE IF NOT EXISTS project (
                 id TEXT PRIMARY KEY, device TEXT UNIQUE REFERENCES device, name TEXT NOT NULL,
                 source TEXT NOT NULL, snapshot TEXT REFERENCES snapshot, protected BLOB NOT NULL,
@@ -89,7 +96,8 @@ class Store:
     def set_credentials(self, device, auth):
         with self.db:
             self.db.execute(
-                "UPDATE device SET auth=? WHERE id=?", (self.seal(device + ":auth", auth), device)
+                "UPDATE device SET auth=? WHERE id=?",
+                (self.seal(device + ":auth", auth), device),
             )
             self.db.execute("DELETE FROM pending_access WHERE device=?", (device,))
 
@@ -115,7 +123,20 @@ class Store:
 
         return Snapshot(json.loads(part("info")), part("flash"), part("ram"))
 
-    def save(self, snapshot, name, ip, port, auth=None):
+    def preferences(self):
+        return {
+            r["action"]: bool(r["backup"])
+            for r in self.db.execute("SELECT * FROM operation_options")
+        }
+
+    def prefer(self, action, backup):
+        with self.db:
+            self.db.execute(
+                "INSERT OR REPLACE INTO operation_options VALUES(?,?)",
+                (action, int(backup)),
+            )
+
+    def save(self, snapshot, name, ip, port, auth=None, *, archive=True):
         summary = snapshot.summary()
         mac = summary["mac"]
         row = self.db.execute("SELECT id FROM device WHERE mac=?", (mac,)).fetchone()
@@ -129,6 +150,12 @@ class Store:
             "ram": snapshot.ram,
         }
         with self.db:
+            # Keep one rolling encrypted readout for the card, separate from history.
+            # An imported project owns its own immutable copy of the source.
+            old = self.db.execute("SELECT sid FROM live_state WHERE device=?", (device,)).fetchone()
+            if old:
+                self.db.execute("UPDATE project SET snapshot=NULL WHERE snapshot=?", (old["sid"],))
+                self.db.execute("DELETE FROM snapshot WHERE id=?", (old["sid"],))
             self.db.execute(
                 """
                 INSERT INTO device VALUES(?,?,?,?,?,?,?) ON CONFLICT(mac) DO UPDATE SET
@@ -139,14 +166,22 @@ class Store:
             )
             self.db.execute(
                 "INSERT INTO snapshot VALUES(?,?,?,?,?,?,?)",
-                (sid, device, created, *(self.seal(sid + ":" + k, v) for k, v in fields.items())),
+                (
+                    sid,
+                    device,
+                    created,
+                    *(self.seal(sid + ":" + k, v) for k, v in fields.items()),
+                ),
             )
+            if not archive:
+                self.db.execute("INSERT INTO live_state VALUES(?,?)", (device, sid))
         return device
 
     def history(self, device, limit=50):
         rows = self.db.execute(
             """
-            SELECT id, created, summary FROM snapshot WHERE device=? ORDER BY created DESC LIMIT ?
+            SELECT id, created, summary FROM snapshot WHERE device=?
+            AND id NOT IN (SELECT sid FROM live_state) ORDER BY created DESC LIMIT ?
         """,
             (device, limit),
         )
@@ -159,19 +194,26 @@ class Store:
             for r in rows
         ]
 
-    def devices(self):
+    def devices(self, device=None):
         from .controller import channels, decode
 
         rows = self.db.execute(
-            "SELECT id, mac, name, ip, port, auth IS NOT NULL AS remembered FROM device ORDER BY name"
+            """SELECT d.id, mac, name, ip, port, auth IS NOT NULL AS remembered, latest, created,
+                summary FROM device d JOIN snapshot s ON d.latest=s.id
+                WHERE (? IS NULL OR d.id=?) ORDER BY name""",
+            (device, device),
         )
         result = []
         for row in rows:
             snap = self.snapshot(row["id"])
             result.append(
                 dict(
-                    row,
-                    snapshot=self.history(row["id"], 1)[0],
+                    {k: row[k] for k in ("id", "mac", "name", "ip", "port", "remembered")},
+                    snapshot=dict(
+                        id=row["latest"],
+                        created=row["created"],
+                        **json.loads(self.open(row["latest"] + ":summary", row["summary"])),
+                    ),
                     channels=channels(decode(snap.ram), snap.info) if snap.ram else [],
                     pending=bool(self.pending(row["id"])),
                     portal={k: snap.info.get(k) for k in ("get", "save", "server", "uri")},
@@ -195,7 +237,14 @@ class Store:
                 ON CONFLICT(device,item) DO UPDATE SET payload=excluded.payload,
                     broker=excluded.broker, topic=excluded.topic, action='publish'
             """,
-                (device, key, channel, broker, topic, json.dumps(payload, ensure_ascii=False)),
+                (
+                    device,
+                    key,
+                    channel,
+                    broker,
+                    topic,
+                    json.dumps(payload, ensure_ascii=False),
+                ),
             )
 
     def action(self, channel, action):

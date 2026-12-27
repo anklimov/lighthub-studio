@@ -45,6 +45,14 @@ def check_logic(obj):
     check_keys(obj)
 
 
+def hardware_from_info(info):
+    return {
+        "mpu": info["mpu"],
+        "cs": info.get("cs"),
+        "protected": info.get("build", {}).get("protected", []),
+    }
+
+
 def check_baseline(doc, board, hardware):
     profile = BOARDS["profiles"].get(board, {})
     base = BOARDS["profiles"].get(profile.get("based_on"), profile)
@@ -138,6 +146,16 @@ class Projects:
         if not row:
             raise StudioError("Проект не найден.", 404)
         return row
+
+    def delete(self, pid, revision):
+        with self.db:
+            row = self.row(pid)
+            if row["device"] or row["revision"] != revision:
+                raise StudioError(
+                    "Проект изменился или привязан к контроллеру. Обновите список.", 409
+                )
+            self.db.execute("DELETE FROM draft WHERE project=?", (pid,))
+            self.db.execute("DELETE FROM project WHERE id=?", (pid,))
 
     def create(self, name, device, source, snapshot, text, expected=None):
         pid = uuid4().hex
@@ -262,11 +280,7 @@ class Projects:
         sid = self.store.get(project["device"])["latest"]
         row = self.db.execute("SELECT info FROM snapshot WHERE id=?", (sid,)).fetchone()
         info = json.loads(self.store.open(sid + ":info", row["info"]))
-        return {
-            "mpu": info["mpu"],
-            "cs": info.get("cs"),
-            "protected": info.get("build", {}).get("protected", []),
-        }
+        return hardware_from_info(info)
 
     def _data(self, pid, number):
         row = self.db.execute(

@@ -17,8 +17,8 @@ import {
   Send,
   Undo2,
 } from 'lucide-react'
-import { api, date, address, mac, type Device } from './api'
-import { Credentials } from './operations'
+import { api, date, address, mac, checkDevice, type Device, type Context } from './api'
+import { Credentials, Health, OperationOptions } from './operations'
 import { sources, type Project, type DocumentState } from './projects'
 import Canvas from './Canvas'
 import {
@@ -188,6 +188,27 @@ export default function Editor({
   const [destination, setDestination] = useState('')
   const targetDevice = devices.find((d) => d.id === destination)
   const deployment = useRef<HTMLDialogElement>(null)
+  const [backups, setBackups] = useState<Record<string, boolean>>({})
+  const [checking, setChecking] = useState(false)
+  const [delivery, setDelivery] = useState<{ ok: boolean; text: string }>()
+  useEffect(() => {
+    if (!destination) return
+    let active = true
+    setChecking(true)
+    checkDevice(destination)
+      .then((updated) => {
+        if (active) setDevices((list) => list.map((d) => (d.id === destination ? updated : d)))
+      })
+      .catch((e) => {
+        if (active) setDelivery({ ok: false, text: (e as Error).message })
+      })
+      .finally(() => {
+        if (active) setChecking(false)
+      })
+    return () => {
+      active = false
+    }
+  }, [destination])
   const [message, setMessage] = useState('')
   const [error, setError] = useState('')
   const [selection, setSelection] = useState<{ anchor: number; head: number }>()
@@ -288,10 +309,11 @@ export default function Editor({
     setBusy(true)
     setMessage('')
     setError('')
+    setDelivery(undefined)
     try {
-      const list = (await api<Device[]>('devices')).filter(
-        (d) => !project.device || d.id === project.device,
-      )
+      const [all, context] = await Promise.all([api<Device[]>('devices'), api<Context>('context')])
+      setBackups(context.backups)
+      const list = all.filter((d) => !project.device || d.id === project.device)
       setDevices(list)
       setDestination(project.device || '')
       deployment.current?.showModal()
@@ -303,7 +325,7 @@ export default function Editor({
   }
   async function deploy(e: FormEvent<HTMLFormElement>) {
     e.preventDefault()
-    if (!targetDevice || locked) return
+    if (!targetDevice || locked || checking || delivery) return
     const data = new FormData(e.currentTarget)
     setBusy(true)
     setError('')
@@ -314,16 +336,21 @@ export default function Editor({
         project: version.id,
         revision: version.revision,
         snapshot: targetDevice.snapshot.id,
+        apply: data.has('apply'),
+        backup: data.has('backup'),
+        automatic: data.has('automatic'),
         saved: data.has('saved'),
         username: data.get('username') || '',
         password: data.get('password') || '',
       })
-      setMessage(`${targetDevice.name} · версия ${version.revision} применена. ${result.message}`)
+      const text = `${targetDevice.name} · версия ${version.revision}. ${result.message}`
+      setMessage(text)
+      setDelivery({ ok: true, text })
     } catch (e) {
-      setError((e as Error).message)
+      const text = (e as Error).message
+      setError(text)
+      setDelivery({ ok: false, text })
     } finally {
-      deployment.current?.close()
-      setDevices([])
       setBusy(false)
     }
   }
@@ -1277,61 +1304,85 @@ export default function Editor({
         onCancel={(e) => {
           if (busy) e.preventDefault()
         }}
-        onClose={() => setDevices([])}
+        onClose={() => {
+          setDevices([])
+          setDestination('')
+          setChecking(false)
+        }}
       >
-        <form onSubmit={deploy}>
-          <h2>Отправить в контроллер</h2>
-          <p>
-            {project.name} ·{' '}
-            {dirty ? 'изменения будут сохранены новой версией' : `версия ${project.revision}`}. Эталон
-            останется прежним.
-          </p>
-          {!devices.length ? (
-            <p>Подключите контроллер на главной странице Studio.</p>
-          ) : (
-            <label>
-              Контроллер
-              <select
-                required
-                value={destination}
-                disabled={busy || !!project.device}
-                onChange={(e) => setDestination(e.target.value)}
-              >
-                <option value="">Выберите плату</option>
-                {devices.map((d) => (
-                  <option key={d.id} value={d.id}>
-                    {d.name} · {address(d)}
-                  </option>
-                ))}
-              </select>
-            </label>
-          )}
-          {targetDevice && (
-            <>
-              <p>
-                {mac(targetDevice)} · {targetDevice.snapshot.mpu} · {targetDevice.snapshot.fw}
-              </p>
-              <Credentials key={targetDevice.id} device={targetDevice} />
-              <div className="note">
-                Studio сохранит снимок, заменит Flash, отключит автозагрузку с портала и активирует
-                конфигурацию. Состояние выходов может измениться.
-              </div>
-            </>
-          )}
-          <div className="actions">
-            <button
-              type="button"
-              className="secondary"
-              disabled={busy}
-              onClick={() => deployment.current?.close()}
-            >
-              Отмена
-            </button>
-            <button disabled={!targetDevice || locked}>
-              {busy ? 'Проверка и отправка…' : dirty ? 'Сохранить и отправить' : 'Отправить и применить'}
-            </button>
+        {delivery ? (
+          <div>
+            <h2>{delivery.ok ? 'Результат отправки' : 'Ошибка отправки'}</h2>
+            <p role="status" className={delivery.ok ? 'note' : 'error'}>
+              {delivery.text}
+            </p>
+            <div className="actions">
+              <button onClick={() => deployment.current?.close()}>Закрыть</button>
+            </div>
           </div>
-        </form>
+        ) : (
+          <form onSubmit={deploy}>
+            <h2>Отправить в контроллер</h2>
+            <p>
+              {project.name} ·{' '}
+              {dirty ? 'изменения будут сохранены новой версией' : `версия ${project.revision}`}. Эталон
+              останется прежним.
+            </p>
+            {!devices.length ? (
+              <p>Подключите контроллер на главной странице Studio.</p>
+            ) : (
+              <label>
+                Контроллер
+                <select
+                  required
+                  value={destination}
+                  disabled={busy || !!project.device}
+                  onChange={(e) => setDestination(e.target.value)}
+                >
+                  <option value="">Выберите плату</option>
+                  {devices.map((d) => (
+                    <option key={d.id} value={d.id}>
+                      {d.name} · {address(d)}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            )}
+            {targetDevice && (
+              <>
+                <p>
+                  {mac(targetDevice)} · {targetDevice.snapshot.mpu} · {targetDevice.snapshot.fw}
+                </p>
+                {checking ? (
+                  <p>Проверяем доступ…</p>
+                ) : (
+                  <>
+                    <Health device={targetDevice} />
+                    <Credentials key={targetDevice.id} device={targetDevice} />
+                    <OperationOptions action="deploy" backups={backups} />
+                  </>
+                )}
+                <div className="note">
+                  Studio заменит Flash и отключит автозагрузку с портала. При применении конфигурации
+                  состояние выходов может измениться.
+                </div>
+              </>
+            )}
+            <div className="actions">
+              <button
+                type="button"
+                className="secondary"
+                disabled={busy}
+                onClick={() => deployment.current?.close()}
+              >
+                Отмена
+              </button>
+              <button disabled={!targetDevice || locked || checking}>
+                {busy ? 'Проверка и отправка…' : dirty ? 'Сохранить и отправить' : 'Отправить'}
+              </button>
+            </div>
+          </form>
+        )}
       </dialog>
     </div>
   )

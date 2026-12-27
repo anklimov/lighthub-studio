@@ -28,6 +28,7 @@ import {
 } from 'lucide-react'
 import {
   api,
+  checkDevice,
   address,
   date,
   mac,
@@ -39,10 +40,23 @@ import {
 } from './api'
 import './style.css'
 import { ProjectPage, PasteJSON, type Summary } from './projects'
-import { actions, Credentials, Settings, Template, Journal, encodeImage, type Action } from './operations'
+import {
+  actions,
+  Credentials,
+  Health,
+  OperationOptions,
+  Settings,
+  Template,
+  Journal,
+  encodeImage,
+  type Action,
+} from './operations'
 
 type Modal =
   | { kind: 'manual' | 'network' }
+  | { kind: 'site'; devices: Device[] }
+  | { kind: 'result'; message: string }
+  | { kind: 'deleteProject'; project: Summary }
   | { kind: 'access'; target: Candidate; device?: Device; previous?: Summary }
   | { kind: 'history' | 'forget' | 'delete' | 'logs' | 'readopt'; device: Device }
   | {
@@ -242,12 +256,42 @@ function Dialog({
           будет сохранён в зашифрованном виде.
         </p>
         <p>
-          Конфигурация с портала попадёт только в снимок. Чтобы вернуть свою версию, откройте проект и
-          нажмите «Отправить в контроллер».
+          Конфигурация с портала не заменит проект. Чтобы вернуть свою версию, откройте проект и нажмите
+          «Отправить в контроллер».
         </p>
         <small>Если IP изменился, укажите новый адрес через «Указать адрес».</small>
+        <OperationOptions action="readopt" backups={ctx?.backups || {}} />
       </>
     )
+  } else if (modal.kind === 'deleteProject') {
+    title = 'Удалить проект?'
+    danger = true
+    action = 'Удалить проект'
+    body = (
+      <p>
+        «{modal.project.name}»: будут удалены все версии проекта, включая эталон. Это действие нельзя
+        отменить.
+      </p>
+    )
+  } else if (modal.kind === 'site') {
+    title = 'Доступ сайта'
+    action = 'Применить ко всем'
+    body = (
+      <>
+        <p>
+          Проверить и применить пароль сайта к контроллерам: {modal.devices.map((d) => d.name).join(', ')}.
+        </p>
+        <p>
+          Платы с другим паролем будут перезапущены по очереди. Логин задаётся прошивкой и должен совпадать
+          с логином сайта.
+        </p>
+        <OperationOptions action="otapwd" backups={ctx?.backups || {}} />
+        {busy && <p role="status">Настраиваем доступ. Дождитесь отчёта по каждой плате…</p>}
+      </>
+    )
+  } else if (modal.kind === 'result') {
+    title = 'Результаты настройки'
+    body = <p className="site-result">{modal.message}</p>
   } else if (modal.kind === 'delete') {
     title = 'Удалить контроллер?'
     danger = true
@@ -272,6 +316,7 @@ function Dialog({
         <p>
           {address(device)} · {device.snapshot.fw}
         </p>
+        <Health device={device} />
         {offer ? (
           <>
             <p role="status">{offer.message}</p>
@@ -301,11 +346,14 @@ function Dialog({
               ))}
           </select>
         </label>
-        <Settings key={operation} action={operation} device={device} project={project} />
-        <div className="note">
-          <ShieldCheck />
-          Перед действием Studio сохранит снимок Flash и RAM.
-        </div>
+        <Settings
+          key={operation}
+          action={operation}
+          device={device}
+          project={project}
+          site={ctx?.site_configured}
+        />
+        <OperationOptions action={operation} backups={ctx?.backups || {}} />
       </>
     )
   } else if (modal.kind === 'history') {
@@ -316,7 +364,7 @@ function Dialog({
     body = (
       <>
         <dl>
-          <dt>Studio 0.4.0</dt>
+          <dt>Studio 0.5.0</dt>
           <dd>{ctx?.dev ? 'Локальный запуск' : 'HA Ingress'}</dd>
           <dt>Интерфейс</dt>
           <dd>{ctx?.interfaces.join(', ') || 'не найден'}</dd>
@@ -466,6 +514,7 @@ function App() {
   const [error, setError] = useState('')
   const [notice, setNotice] = useState('')
   const [connectionError, setConnectionError] = useState('')
+  const [checking, setChecking] = useState('')
 
   async function refresh() {
     const [context, devices, projects] = await Promise.all([
@@ -483,12 +532,52 @@ function App() {
     setScanning(true)
     setError('')
     try {
-      const list = await api<Candidate[]>('discovery')
-      setFound(list.sort((a, b) => a.ip.localeCompare(b.ip, 'en', { numeric: true })))
+      const discovery = api<Candidate[]>('discovery').then((list) =>
+        setFound(list.sort((a, b) => a.ip.localeCompare(b.ip, 'en', { numeric: true }))),
+      )
+      await Promise.all([discovery, checkAll()])
     } catch (e) {
       setError(errorText(e))
     } finally {
       setScanning(false)
+    }
+  }
+  async function checkAll() {
+    const cards = await api<Device[]>('devices')
+    await Promise.all(
+      cards.map(async (d) => {
+        const updated = await checkDevice(d.id)
+        setDevices((current) => current.map((v) => (v.id === d.id ? updated : v)))
+      }),
+    )
+  }
+  async function active(d: Device, kind: 'operate' | 'publish' | 'password', project?: Summary) {
+    if (checking) return
+    setChecking(d.id)
+    try {
+      const device = await checkDevice(d.id)
+      setDevices((current) => current.map((v) => (v.id === device.id ? device : v)))
+      if (kind === 'publish') setModal({ kind, device })
+      else if (kind === 'password') {
+        if (device.health?.state !== 'factory') {
+          setNotice(device.health?.detail || 'Обновите карточку контроллера.')
+          return
+        }
+        setModal({
+          kind: 'operate',
+          device,
+          offer: {
+            default: true,
+            mqtt: false,
+            auth: { automatic: !device.remembered, saved: !!device.remembered },
+            message: 'Замените заводской пароль HTTP / OTA.',
+          },
+        })
+      } else setModal({ kind, device, project })
+    } catch (e) {
+      setConnectionError(errorText(e))
+    } finally {
+      setChecking('')
     }
   }
   useEffect(() => {
@@ -500,6 +589,14 @@ function App() {
     }, 6000)
     return () => clearInterval(id)
   }, [])
+  useEffect(() => {
+    if (edit || modal) return
+    const entered = () => {
+      if (!document.hidden) checkAll().catch((e) => setConnectionError(errorText(e)))
+    }
+    document.addEventListener('visibilitychange', entered)
+    return () => document.removeEventListener('visibilitychange', entered)
+  }, [edit, modal])
   useEffect(() => {
     const id = setTimeout(() => setNotice(''), 6500)
     return () => clearTimeout(id)
@@ -521,6 +618,7 @@ function App() {
       username: values.username || '',
       password: values.password || '',
       saved: data.has('saved'),
+      automatic: data.has('automatic'),
     }
     let message = ''
     if (modal.kind === 'manual') {
@@ -558,27 +656,48 @@ function App() {
           device,
           offer: {
             ...result,
-            auth: device.remembered
-              ? { saved: true }
-              : result.default
-                ? { username: 'arduino', password: 'password' }
-                : auth,
+            auth: device.remembered ? { saved: true } : result.default ? { automatic: true } : auth,
             message,
           },
         })
         return
       }
       if (result.project) setEdit({ id: result.project })
+    } else if (modal.kind === 'deleteProject') {
+      await api(`projects/${modal.project.id}?revision=${modal.project.revision}`, undefined, 'DELETE')
+      message = 'Проект удалён.'
+    } else if (modal.kind === 'site') {
+      const results: string[] = []
+      for (const d of modal.devices) {
+        try {
+          const current = await checkDevice(d.id)
+          if (current.health?.state === 'error' || current.health?.state === 'offline')
+            throw Error(current.health.detail)
+          const result = await api<{ message: string }>(`devices/${d.id}/operate`, {
+            snapshot: current.snapshot.id,
+            action: 'otapwd',
+            use_site: true,
+            backup: data.has('backup'),
+            saved: !!current.remembered,
+            automatic: !current.remembered,
+          })
+          results.push(`${d.name}: ${result.message}`)
+        } catch (e) {
+          results.push(`${d.name}: ${errorText(e)}`)
+        }
+      }
+      setModal({ kind: 'result', message: results.join('\n\n') })
+      await refresh()
+      return
     } else if (modal.kind === 'delete') {
       await api(`devices/${modal.device.id}`, undefined, 'DELETE')
       message = 'Контроллер удалён из Studio.'
     } else if (modal.kind === 'readopt') {
-      const result = await api<{ default: boolean; mqtt: boolean }>(
-        `devices/${modal.device.id}/readopt`,
-        {},
-      )
+      const result = await api<{ default: boolean; mqtt: boolean }>(`devices/${modal.device.id}/readopt`, {
+        backup: data.has('backup'),
+      })
       const device = (await refresh()).find((d) => d.id === modal.device.id)!
-      message = `Доступ подтверждён · ${device.snapshot.fw}. Снимок сохранён отдельно от проекта.`
+      message = `Доступ подтверждён · ${device.snapshot.fw}.${data.has('backup') ? ' Снимок сохранён отдельно от проекта.' : ''}`
       if (result.default || result.mqtt) {
         setModal({ kind: 'operate', device, offer: { ...result, message, auth: { saved: true } } })
         return
@@ -592,6 +711,9 @@ function App() {
           ...(offer?.auth || auth),
           snapshot: device.snapshot.id,
           action: values.action,
+          use_site: data.has('use_site'),
+          backup: data.has('backup'),
+          apply: data.has('apply'),
           new_password: values.new_password,
           serial: values.serial,
           udp: values.udp,
@@ -613,7 +735,7 @@ function App() {
             message,
             default: !!result.default,
             mqtt: !!result.mqtt,
-            auth: updated.remembered ? { saved: true } : auth,
+            auth: updated.remembered ? { saved: true } : result.default ? { automatic: true } : auth,
           },
         })
         return
@@ -637,7 +759,7 @@ function App() {
       }
       if (offer?.project) setEdit({ id: offer.project })
     } else if (modal.kind === 'publish') {
-      await api(`devices/${modal.device.id}/publish`, {
+      const result = await api<{ default: boolean }>(`devices/${modal.device.id}/publish`, {
         ...auth,
         key: values.key,
         template: values.template,
@@ -647,6 +769,7 @@ function App() {
         snapshot: modal.device.snapshot.id,
       })
       message = 'Брокер принял описание. Проверьте устройство в Home Assistant → MQTT.'
+      if (result.default) message += ' Вход с заводским паролем. Смените его на карточке.'
     } else if (modal.kind === 'remove') {
       await api(
         `devices/${modal.device.id}/publications/${encodeURIComponent(modal.pub.key)}`,
@@ -671,7 +794,9 @@ function App() {
           portal={ctx?.portal}
           back={() => {
             setEdit(undefined)
-            refresh().catch((e) => setConnectionError(errorText(e)))
+            refresh()
+              .then(checkAll)
+              .catch((e) => setConnectionError(errorText(e)))
           }}
         />
         {notice && (
@@ -740,6 +865,12 @@ function App() {
               <Layers />
               Мои контроллеры <b>{devices.length}</b>
             </h2>
+            {ctx?.site_configured && (
+              <button className="secondary" onClick={() => setModal({ kind: 'site', devices })}>
+                <KeyRound />
+                Применить доступ сайта ко всем
+              </button>
+            )}
             {devices.map((d) => {
               const s = d.snapshot
               const project = projects.find((p) => p.device === d.id)
@@ -751,6 +882,7 @@ function App() {
                       {board}
                       <div>
                         <h3>{d.name}</h3>
+                        <Health device={d} />
                         <code>{address(d)}</code>
                         <small>{mac(d)}</small>
                       </div>
@@ -767,12 +899,14 @@ function App() {
                     <div>
                       <strong>
                         <LockKeyhole />
-                        Снимок сохранён
+                        Последнее чтение
                       </strong>
                       <small>{date(s.created)}</small>
+                      <small>Flash: {s.saved_etag || '—'}</small>
+                      <small>RAM: {s.etag || '—'}</small>
                     </div>
                     {d.channels.length ? (
-                      <button onClick={() => setModal({ kind: 'publish', device: d })}>
+                      <button disabled={!!checking} onClick={() => active(d, 'publish')}>
                         <Home />
                         Опубликовать канал
                       </button>
@@ -780,6 +914,20 @@ function App() {
                       <small>Нет каналов MQTT в RAM</small>
                     )}
                   </div>
+                  {d.health?.state === 'factory' && (
+                    <div className="access-warning row">
+                      <span>На плате действует заводской пароль HTTP / OTA.</span>
+                      <button
+                        className="secondary"
+                        disabled={!!checking}
+                        onClick={() => active(d, 'password')}
+                      >
+                        <KeyRound />
+                        {ctx?.site_configured ? 'Применить пароль сайта' : 'Сменить пароль'}
+                      </button>
+                    </div>
+                  )}
+                  {d.health?.state === 'error' && <div className="error">{d.health.detail}</div>}
                   {pubs.map((pub) => (
                     <div className="publication" key={pub.key}>
                       <strong>
@@ -817,9 +965,9 @@ function App() {
                         Импорт
                       </button>
                     )}
-                    <button onClick={() => setModal({ kind: 'operate', device: d, project })}>
+                    <button disabled={!!checking} onClick={() => active(d, 'operate', project)}>
                       <Cpu />
-                      Управление
+                      {checking === d.id ? 'Проверка…' : 'Управление'}
                     </button>
                     <button onClick={() => setModal({ kind: 'logs', device: d })}>
                       <Radio />
@@ -863,14 +1011,24 @@ function App() {
               {projects
                 .filter((p) => !p.device)
                 .map((p) => (
-                  <button className="secondary" key={p.id} onClick={() => setEdit({ id: p.id })}>
-                    {p.name}
-                    <small>
-                      Черновик {p.revision}
-                      {p.baseline && ` · эталон ${p.baseline}`}
-                    </small>
-                    <ArrowRight />
-                  </button>
+                  <div className="project-entry" key={p.id}>
+                    <button className="secondary" onClick={() => setEdit({ id: p.id })}>
+                      {p.name}
+                      <small>
+                        Черновик {p.revision}
+                        {p.baseline && ` · эталон ${p.baseline}`}
+                      </small>
+                      <ArrowRight />
+                    </button>
+                    <button
+                      className="icon"
+                      title="Удалить проект"
+                      aria-label={`Удалить проект ${p.name}`}
+                      onClick={() => setModal({ kind: 'deleteProject', project: p })}
+                    >
+                      <Trash2 />
+                    </button>
+                  </div>
                 ))}
             </div>
           </section>
@@ -928,12 +1086,17 @@ function App() {
       </main>
       {modal && (
         <Dialog
-          key={modal.kind === 'operate' ? modal.kind + modal.device.snapshot.id : modal.kind}
+          key={
+            modal.kind === 'operate'
+              ? `${modal.device.snapshot.id}:${modal.offer?.default}:${modal.offer?.mqtt}`
+              : modal.kind
+          }
           modal={modal}
           ctx={ctx}
           close={() => {
             if (modal.kind === 'operate' && modal.offer?.project) setEdit({ id: modal.offer.project })
             setModal(undefined)
+            refresh().catch((e) => setConnectionError(errorText(e)))
           }}
           submit={submit}
         />

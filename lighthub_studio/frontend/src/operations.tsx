@@ -15,37 +15,95 @@ export const actions = {
 }
 export type Action = keyof typeof actions
 
-export function Credentials({ device, checkPending = false }: { device?: Device; checkPending?: boolean }) {
-  const known = Boolean(device?.remembered || (checkPending && device?.pending))
-  const [saved, setSaved] = useState(known)
+export function Health({ device }: { device: Device }) {
+  const health = device.health
+  const label = health
+    ? {
+        online: health.site ? 'Доступ сайта' : 'На связи',
+        factory: 'Заводской пароль',
+        offline: 'Нет связи',
+        error: 'Ошибка доступа',
+      }[health.state]
+    : 'Не проверен'
   return (
-    <>
-      {known && (
+    <small className="controller-health" title={health?.detail}>
+      <i className={health?.state === 'error' ? 'fault' : health?.state || 'offline'} />
+      {label}
+    </small>
+  )
+}
+
+export function OperationOptions({
+  action,
+  backups,
+}: {
+  action: Action | 'deploy' | 'readopt'
+  backups: Record<string, boolean>
+}) {
+  const [values, setValues] = useState<Record<string, boolean>>({})
+  const [problem, setProblem] = useState('')
+  async function prefer(backup: boolean) {
+    setValues((v) => ({ ...v, [action]: backup }))
+    setProblem('')
+    try {
+      await api('preferences/backup', { action, backup }, 'PUT')
+    } catch (e) {
+      setProblem((e as Error).message)
+    }
+  }
+  return (
+    <div key={action}>
+      {['deploy', 'push', 'restore'].includes(action) && (
         <label className="check">
-          <input
-            type="checkbox"
-            name="saved"
-            checked={saved}
-            onChange={(e) => setSaved(e.target.checked)}
-          />
-          Использовать сохранённый доступ
+          <input name="apply" type="checkbox" defaultChecked />
+          Применить после записи (load)
         </label>
       )}
+      <label className="check">
+        <input
+          name="backup"
+          type="checkbox"
+          checked={
+            values[action] ?? backups[action] ?? !['log', 'reboot', 'pwd', 'otapwd'].includes(action)
+          }
+          onChange={(e) => prefer(e.target.checked)}
+        />
+        Сохранить снимок
+      </label>
+      {problem && <small role="alert">Настройка не сохранена: {problem}</small>}
+    </div>
+  )
+}
+
+export function Credentials({ device, checkPending = false }: { device?: Device; checkPending?: boolean }) {
+  const known = Boolean(device?.remembered || (checkPending && device?.pending))
+  const [saved, setSaved] = useState(true)
+  return (
+    <>
+      <label className="check">
+        <input
+          type="checkbox"
+          name={known ? 'saved' : 'automatic'}
+          checked={saved}
+          onChange={(e) => setSaved(e.target.checked)}
+        />
+        {known ? 'Использовать сохранённый доступ' : 'Проверить реквизиты сайта и заводской доступ'}
+      </label>
+      {device?.health?.state === 'factory' && (
+        <p className="access-warning">
+          Используется заводской пароль. Его можно заменить на карточке контроллера.
+        </p>
+      )}
+      {device?.health?.state === 'error' && <p className="error">{device.health.detail}</p>}
       {!saved && (
         <div className="fields">
           <label>
             Логин
-            <input name="username" required defaultValue="arduino" maxLength={64} autoComplete="username" />
+            <input name="username" required maxLength={64} autoComplete="username" />
           </label>
           <label>
             Пароль
-            <input
-              type="password"
-              name="password"
-              defaultValue="password"
-              maxLength={128}
-              autoComplete="current-password"
-            />
+            <input type="password" name="password" maxLength={128} autoComplete="current-password" />
           </label>
         </div>
       )}
@@ -61,11 +119,14 @@ export function Settings({
   action,
   device,
   project,
+  site,
 }: {
   action: Action
   device: Device
   project?: Summary
+  site?: boolean
 }) {
+  const [useSite, setUseSite] = useState(!!site)
   const [password, setPassword] = useState(generate)
   const [show, setShow] = useState(false)
   const [history, setHistory] = useState<Snapshot[]>([])
@@ -102,7 +163,8 @@ export function Settings({
       )}
       {(action === 'push' || action === 'restore') && (
         <p>
-          Push заменит Flash и отключит автозагрузку с портала. После проверки записи Studio вызовет load.
+          Push заменит Flash и отключит автозагрузку с портала. Без применения текущая RAM останется
+          активной.
         </p>
       )}
       {action === 'load' && (
@@ -149,28 +211,48 @@ export function Settings({
       )}
       {action === 'otapwd' && (
         <>
-          <label>
-            Новый пароль
-            <input
-              name="new_password"
-              value={password}
-              type={show ? 'text' : 'password'}
-              onChange={(e) => setPassword(e.target.value)}
-              minLength={8}
-              maxLength={15}
-              autoComplete="new-password"
-              required
-            />
-          </label>
-          <div className="tools">
-            <button type="button" className="secondary" onClick={() => setShow(!show)}>
-              {show ? 'Скрыть' : 'Показать'}
-            </button>
-            <button type="button" className="secondary" onClick={() => setPassword(generate())}>
-              Сгенерировать
-            </button>
-          </div>
-          <p>Сохраните пароль. Studio перезапустит плату, проверит вход и запомнит новый пароль.</p>
+          {site && (
+            <label className="check">
+              <input
+                name="use_site"
+                type="checkbox"
+                checked={useSite}
+                onChange={(e) => setUseSite(e.target.checked)}
+              />
+              Использовать пароль сайта
+            </label>
+          )}
+          {useSite ? (
+            <p>
+              Логин сайта должен совпадать с логином прошивки. Studio запишет пароль, перезапустит плату и
+              проверит вход.
+            </p>
+          ) : (
+            <>
+              <label>
+                Новый пароль
+                <input
+                  name="new_password"
+                  value={password}
+                  type={show ? 'text' : 'password'}
+                  onChange={(e) => setPassword(e.target.value)}
+                  minLength={8}
+                  maxLength={15}
+                  autoComplete="new-password"
+                  required
+                />
+              </label>
+              <div className="tools">
+                <button type="button" className="secondary" onClick={() => setShow(!show)}>
+                  {show ? 'Скрыть' : 'Показать'}
+                </button>
+                <button type="button" className="secondary" onClick={() => setPassword(generate())}>
+                  Сгенерировать
+                </button>
+              </div>
+              <p>Сохраните пароль. Studio перезапустит плату, проверит вход и запомнит новый пароль.</p>
+            </>
+          )}
         </>
       )}
       {action === 'pwd' && (
