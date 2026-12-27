@@ -9,3 +9,4 @@ dist/
 .DS_Store
 *.tar.gz
 *.lhbak
+/LightHub-Studio-*-ru.html

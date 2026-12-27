@@ -1,17 +1,58 @@
 configuration:
+  factory_username:
+    name: Factory HTTP/OTA username
+    description: The username is set in firmware and cannot be changed by the password command.
+  factory_password:
+    name: Factory HTTP/OTA password
+    description: Used for a new controller or after a reset.
+  site_username:
+    name: Site HTTP/OTA username
+    description: Leave empty to use the factory username.
+  site_password:
+    name: Site HTTP/OTA password
+    description: Use 8–15 printable ASCII characters without spaces. Confirm changes on the controller in Studio.
+  portal_url:
+    name: Import portal
+    description: Base URL for importing a file by MAC address. The controller boot URL is set separately.
+  skip_manual_mqtt:
+    name: Skip manually configured MQTT topics
+    description: Block Discovery publications that overlap with topics found in Home Assistant YAML.
+  syslog_port:
+    name: UDP log receiver port
+    description: Match the syslog port on the controller. Set to 0 to disable the receiver.
+  log_limit:
+    name: In-memory events per controller
+    description: From 100 to 10,000. Does not limit the on-disk archive.
+  log_persist:
+    name: Save events to the encrypted archive
+    description: Disabling writes keeps previous events available until they expire.
+  log_retention_days:
+    name: Log retention in days
+    description: From 1 to 3650 days. The event count limit also applies.
+  log_archive_limit:
+    name: Archived events per controller
+    description: From 100 to 1,000,000. The oldest events are removed first.
   interface_ip:
     name: Local interface IP
-    description: HA OS IPv4 address for device discovery and HTTP. Leave empty for all eligible private networks.
+    description: HA host IPv4 address on the controller network for mDNS and UDP logs. Leave empty for automatic selection.
+  http_gap_ms:
+    name: HTTP request interval in ms
+    description: Wait 0–2000 ms between requests to the same IP. Try 500 ms for slow networks.
   mqtt_host:
     name: MQTT broker
     description: Hostname or IP without scheme. Leave empty to use the Supervisor MQTT service.
   mqtt_port:
     name: MQTT port
+    description: External broker TCP port. Set the TLS port manually when enabling TLS.
   mqtt_tls:
     name: TLS for external broker
+    description: Verify the broker certificate using the system trust store.
   mqtt_username:
     name: Studio MQTT username
+    description: Username for the external broker.
   mqtt_password:
     name: Studio MQTT password
+    description: Password for the external broker.
   discovery_prefix:
     name: MQTT discovery prefix
+    description: Match the discovery prefix in the Home Assistant MQTT integration.

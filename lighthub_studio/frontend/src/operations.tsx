@@ -15,6 +15,14 @@ export const actions = {
 }
 export type Action = keyof typeof actions
 
+function uptime(seconds: number) {
+  const days = Math.floor(seconds / 86400)
+  const clock = [Math.floor(seconds / 3600) % 24, Math.floor(seconds / 60) % 60, seconds % 60]
+    .map((n) => String(n).padStart(2, '0'))
+    .join(':')
+  return days ? `${days} д ${clock}` : clock
+}
+
 export function Health({ device }: { device: Device }) {
   const live = device.telemetry
   if (live) {
@@ -48,13 +56,9 @@ export function Health({ device }: { device: Device }) {
           MQTT · {labels[live.state]}
           {pull ? ' · Автозагрузка с портала' : ''}
         </small>
-        {(u != null || live.freeheap != null) && (
-          <small>
-            {u != null &&
-              `Uptime ${Math.floor(u / 86400)} д ${Math.floor(u / 3600) % 24} ч ${Math.floor(u / 60) % 60} мин ${u % 60} с`}
-            {live.freeheap != null &&
-              `${u != null ? ' · ' : ''}Свободно RAM ${live.freeheap.toLocaleString('ru-RU')} Б`}
-          </small>
+        {u != null && <small className="controller-stat">Uptime {uptime(u)}</small>}
+        {live.freeheap != null && (
+          <small className="controller-stat">Свободно RAM: {live.freeheap.toLocaleString('ru-RU')} Б</small>
         )}
         {live.changed && (
           <small className="revision-warning">$info отличается от снимка · проверьте плату</small>

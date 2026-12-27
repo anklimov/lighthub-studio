@@ -1,17 +1,58 @@
 configuration:
+  factory_username:
+    name: Заводской логин HTTP/OTA
+    description: Логин, заданный в сборке прошивки. Командой смены пароля его изменить нельзя.
+  factory_password:
+    name: Заводской пароль HTTP/OTA
+    description: Для нового контроллера или входа после сброса.
+  site_username:
+    name: Логин HTTP/OTA на объекте
+    description: Оставьте пустым, чтобы использовать заводской логин.
+  site_password:
+    name: Пароль HTTP/OTA на объекте
+    description: 8–15 печатных ASCII-символов без пробелов. Смена пароля на плате требует подтверждения в Studio.
+  portal_url:
+    name: Портал для импорта по MAC
+    description: Базовый URL без имени файла. Адрес автозагрузки на плате задаётся отдельно.
+  skip_manual_mqtt:
+    name: Исключать совпадения с ручными настройками MQTT
+    description: Блокировать публикации Discovery при совпадении с топиками из YAML Home Assistant.
+  syslog_port:
+    name: Порт приёма журналов UDP
+    description: Укажите тот же порт в syslog на плате. 0 отключает приём.
+  log_limit:
+    name: Событий в памяти на плату
+    description: От 100 до 10 000. На размер дискового архива не влияет.
+  log_persist:
+    name: Записывать журнал в зашифрованный архив
+    description: При отключении ранее записанные события остаются доступны до ротации.
+  log_retention_days:
+    name: Срок хранения журнала в днях
+    description: От 1 до 3650 дней. Действует также ограничение числа событий.
+  log_archive_limit:
+    name: Событий в архиве на плату
+    description: От 100 до 1 000 000. При превышении удаляются самые старые события.
   interface_ip:
     name: Локальный IP интерфейса
-    description: IPv4 на стороне HA OS для поиска и чтения плат. Пусто — все подходящие частные сети.
+    description: IPv4 хоста HA в сети плат для mDNS и приёма UDP. Пусто — автоматический выбор.
+  http_gap_ms:
+    name: Пауза между HTTP-запросами, мс
+    description: От 0 до 2000 мс для каждого IP отдельно. Для медленных сетей попробуйте 500 мс.
   mqtt_host:
     name: Адрес брокера MQTT
     description: Имя или IP без схемы. Пусто — использовать сервис Supervisor.
   mqtt_port:
     name: Порт MQTT
+    description: TCP-порт внешнего брокера. При включении TLS укажите порт TLS вручную.
   mqtt_tls:
     name: TLS для внешнего брокера
+    description: Проверка сертификата брокера через системные центры доверия.
   mqtt_username:
     name: Пользователь MQTT для Studio
+    description: Имя для входа на внешний брокер.
   mqtt_password:
     name: Пароль MQTT для Studio
+    description: Пароль для входа на внешний брокер.
   discovery_prefix:
     name: Префикс MQTT Discovery
+    description: Должен совпадать с префиксом в интеграции MQTT Home Assistant.

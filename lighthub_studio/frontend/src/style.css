@@ -132,14 +132,12 @@ summary:focus-visible {
 .identity,
 .actions,
 .foot,
-.deviceMain,
 .publication {
   display: flex;
   align-items: center;
   gap: 12px;
 }
-.row,
-.deviceMain {
+.row {
   justify-content: space-between;
 }
 header {
@@ -219,6 +217,9 @@ i.online {
   align-items: center;
   gap: 7px;
   margin-top: 5px;
+}
+.controller-stat {
+  font-variant-numeric: tabular-nums;
 }
 .controller-health i {
   width: 9px;
@@ -424,8 +425,27 @@ strong,
   cursor: help;
 }
 .deviceMain {
+  display: grid;
+  grid-template-columns: minmax(0, 1.5fr) minmax(0, 1fr) minmax(0, 1.1fr) auto;
+  align-items: center;
+  gap: 12px;
   padding: 20px 24px;
-  flex-wrap: wrap;
+  overflow-wrap: anywhere;
+}
+.deviceMain > small {
+  max-width: 170px;
+}
+.deviceMain > button {
+  justify-self: start;
+  min-height: 34px;
+  padding: 6px 10px;
+  gap: 6px;
+  font-size: 13px;
+  border-radius: 8px;
+}
+.deviceMain > button svg {
+  width: 16px;
+  height: 16px;
 }
 .identity h3 {
   font-size: 22px;
@@ -439,6 +459,10 @@ strong,
 }
 .deviceMain strong {
   margin-bottom: 4px;
+}
+.firmware-version {
+  display: inline-block;
+  max-width: 100%;
 }
 .deviceMain strong svg,
 .publication strong svg {
@@ -740,6 +764,11 @@ dd {
     transform: rotate(360deg);
   }
 }
+@media (max-width: 1050px) {
+  .deviceMain .board {
+    width: 72px;
+  }
+}
 @media (max-width: 980px) {
   .grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -750,8 +779,10 @@ dd {
     gap: 18px;
   }
   .deviceMain {
-    display: grid;
-    grid-template-columns: 1fr 1fr;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .deviceMain > small {
+    max-width: none;
   }
   main {
     padding-top: 28px;
@@ -807,9 +838,10 @@ dd {
     display: flex;
     align-items: flex-start;
     flex-direction: column;
+    padding-inline: 16px;
   }
-  .deviceMain button {
-    width: 100%;
+  .deviceMain > button {
+    min-height: 40px;
   }
   .foot {
     gap: 3px;

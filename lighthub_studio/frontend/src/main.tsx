@@ -399,7 +399,7 @@ function Dialog({
     body = (
       <>
         <dl>
-          <dt>Studio 0.8.1</dt>
+          <dt>Studio 1.0.0</dt>
           <dd>{ctx?.dev ? 'Локальный запуск' : 'HA Ingress'}</dd>
           <dt>Интерфейс</dt>
           <dd>{ctx?.interfaces.join(', ') || 'не найден'}</dd>
@@ -957,7 +957,9 @@ function App() {
                         <Cpu />
                         {s.mpu.toUpperCase()} · {s.items} кан. · {s.inputs} вх.
                       </strong>
-                      <small>Прошивка: {s.fw}</small>
+                      <small>
+                        Прошивка: <span className="firmware-version">{s.fw}</span>
+                      </small>
                       <small>
                         {d.log
                           ? `Serial ${d.log.serial} · UDP ${d.log.udp}${d.log.paused ? ' · пауза' : d.log.ready === 0 ? ' · не запущен' : ''}`
