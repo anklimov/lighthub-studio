@@ -757,10 +757,17 @@ export default function Editor({
   }
   function deleteNode() {
     if (!vertex) return
-    const missing=vertex.kind==='missing'
-    if (!window.confirm(missing?`Убрать «${heading(vertex)}» и все входящие связи (${graph!.wires.filter(w=>w.target===vertex.id).length})?`:`Удалить узел «${heading(vertex)}» со всеми его полями?`)) return
+    const missing = vertex.kind === 'missing'
+    if (
+      !window.confirm(
+        missing
+          ? `Убрать «${heading(vertex)}» и все входящие связи (${graph!.wires.filter((w) => w.target === vertex.id).length})?`
+          : `Удалить узел «${heading(vertex)}» со всеми его полями?`,
+      )
+    )
+      return
     try {
-      const updated = missing?removeMissing(text,vertex.id):patch(text, vertex.path, undefined)
+      const updated = missing ? removeMissing(text, vertex.id) : patch(text, vertex.path, undefined)
       projectGraph(updated, board, hw)
       const shift =
         (vertex.kind === 'branch' || vertex.kind === 'sensor') && typeof vertex.path.at(-1) === 'number'
@@ -861,16 +868,16 @@ export default function Editor({
         <button type="button" className="secondary" onClick={() => show(w.path)}>
           Показать в JSON
         </button>
-          <button
-            type="button"
-            className="remove"
-            onClick={() => {
-              operate(() => removeWire(text, w))
-              choose()
-            }}
-          >
-            Удалить связь
-          </button>
+        <button
+          type="button"
+          className="remove"
+          onClick={() => {
+            operate(() => removeWire(text, w))
+            choose()
+          }}
+        >
+          Удалить связь
+        </button>
       </form>
     )
   }
@@ -1438,25 +1445,40 @@ export default function Editor({
                   </form>
                 )}
                 {!!vertex.can?.length && <p>CAN · {vertex.can.join(', ')}</p>}
-                {vertex.emits?.map(({path,value})=>{
-                  const route=emitRoute(graph.doc,value)
-                  return <form key={JSON.stringify([path,value])} onSubmit={e=>{
-                    e.preventDefault()
-                    const emit=String(new FormData(e.currentTarget).get('emit')||'')
-                    operate(()=>{
-                      if(new TextEncoder().encode(emitRoute(graph.doc,emit).topic).length>=64)throw Error('Топик слишком длинный для прошивки.')
-                      return patch(text,path,emit)
-                    })
-                  }}>
-                    <label>emit · {path.slice(vertex.path.length,-1).join(' / ')||vertex.title}
-                      <input name="emit" required defaultValue={value} pattern="[^+#]+"/>
-                    </label>
-                    <small>MQTT · {route.absolute?'абсолютный путь':'через out'}: {route.topic}</small>
-                    <button className="secondary">Изменить emit</button>
-                    {route.suggested&&new TextEncoder().encode(route.suggested).length<64&&<button type="button" className="secondary" onClick={()=>operate(()=>patch(text,path,route.suggested))}>
-                      Подставить {route.suggested}
-                    </button>}
-                  </form>
+                {vertex.emits?.map(({ path, value }) => {
+                  const route = emitRoute(graph.doc, value)
+                  return (
+                    <form
+                      key={JSON.stringify([path, value])}
+                      onSubmit={(e) => {
+                        e.preventDefault()
+                        const emit = String(new FormData(e.currentTarget).get('emit') || '')
+                        operate(() => {
+                          if (new TextEncoder().encode(emitRoute(graph.doc, emit).topic).length >= 64)
+                            throw Error('Топик слишком длинный для прошивки.')
+                          return patch(text, path, emit)
+                        })
+                      }}
+                    >
+                      <label>
+                        emit · {path.slice(vertex.path.length, -1).join(' / ') || vertex.title}
+                        <input name="emit" required defaultValue={value} pattern="[^+#]+" />
+                      </label>
+                      <small>
+                        MQTT · {route.absolute ? 'абсолютный путь' : 'через out'}: {route.topic}
+                      </small>
+                      <button className="secondary">Изменить emit</button>
+                      {route.suggested && new TextEncoder().encode(route.suggested).length < 64 && (
+                        <button
+                          type="button"
+                          className="secondary"
+                          onClick={() => operate(() => patch(text, path, route.suggested))}
+                        >
+                          Подставить {route.suggested}
+                        </button>
+                      )}
+                    </form>
+                  )
                 })}
                 {graph.wires
                   .filter((w) => w.source === vertex.id || w.target === vertex.id)
@@ -1469,7 +1491,11 @@ export default function Editor({
                       {w.command !== w.event && w.role !== 'branch' ? ` · ${w.command}` : ''}
                     </button>
                   ))}
-                {vertex.kind === 'missing' ? <button className="remove" onClick={deleteNode}>Удалить узел и все связи</button> : (
+                {vertex.kind === 'missing' ? (
+                  <button className="remove" onClick={deleteNode}>
+                    Удалить узел и все связи
+                  </button>
+                ) : (
                   <>
                     <button className="secondary" onClick={() => show(vertex.path)}>
                       Показать в JSON
@@ -1503,7 +1529,7 @@ export default function Editor({
               </>
             )}
           </Inspector>
-          {[...graph.issues,...graph.warnings].map((v, i) => (
+          {[...graph.issues, ...graph.warnings].map((v, i) => (
             <p className="warn" key={i}>
               {v}
             </p>
@@ -1514,7 +1540,7 @@ export default function Editor({
         {parsed.problem ||
           error ||
           message ||
-          `${graph.vertices.length} узлов · ${graph.wires.length} связей · ${graph.issues.length+graph.warnings.length} замечаний`}
+          `${graph.vertices.length} узлов · ${graph.wires.length} связей · ${graph.issues.length + graph.warnings.length} замечаний`}
         <span>{busy ? 'Сохранение…' : dirty ? 'Есть изменения' : 'Сохранено в Studio'}</span>
       </div>
       <dialog

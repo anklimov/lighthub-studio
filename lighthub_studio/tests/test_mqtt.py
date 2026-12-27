@@ -7,74 +7,117 @@ import aiomqtt
 import pytest
 from amqtt.broker import Broker as LocalServer
 from lighthub_core import StudioError
-from lighthub_core.broker import Broker,discovery
-from lighthub_core.controller import Snapshot,channels
+from lighthub_core.broker import Broker, discovery
+from lighthub_core.controller import Snapshot, channels
 from lighthub_core.store import Store
 from studio.homeassistant import HomeAssistant
 from studio.logs import Logs
 
+
 def test_upgrade_preserves_identity_and_renamed_ha_entity(tmp_path):
-    store=Store(tmp_path)
-    ram=b'{"mqtt":["demo","host"],"items":{"th":[14,[]]}}'
-    d=store.get(store.save(Snapshot({"mac":"AABBCCDDEEFF"},None,ram),"Test","192.0.2.1",80))
-    payload=discovery(d,"legacy",channels(json.loads(ram),{})[0],"Reading","sensor","hum")
+    store = Store(tmp_path)
+    ram = b'{"mqtt":["demo","host"],"items":{"th":[14,[]]}}'
+    d = store.get(store.save(Snapshot({"mac": "AABBCCDDEEFF"}, None, ram), "Test", "192.0.2.1", 80))
+    payload = discovery(d, "legacy", channels(json.loads(ram), {})[0], "Reading", "sensor", "hum")
     store.db.executescript("""DROP TABLE publication;
         CREATE TABLE publication(device TEXT REFERENCES device,item TEXT,channel TEXT UNIQUE,
         broker TEXT,topic TEXT UNIQUE,payload TEXT,action TEXT,PRIMARY KEY(device,item));""")
     with store.db:
-        store.db.execute("INSERT INTO publication VALUES(?,?,?,?,?,?,?)",
-            (d["id"],"th","legacy","host:1883/homeassistant","original/config",json.dumps(payload),"sent"))
+        store.db.execute(
+            "INSERT INTO publication VALUES(?,?,?,?,?,?,?)",
+            (
+                d["id"],
+                "th",
+                "legacy",
+                "host:1883/homeassistant",
+                "original/config",
+                json.dumps(payload),
+                "sent",
+            ),
+        )
     store.db.close()
-    store=Store(tmp_path)
-    ha=HomeAssistant({},tmp_path)
-    (tmp_path/".storage").mkdir()
-    (tmp_path/".storage/core.entity_registry").write_text(json.dumps({"data":{"entities":[
-        {"unique_id":payload["unique_id"],"entity_id":"sensor.renamed","platform":"mqtt"}]}}))
+    store = Store(tmp_path)
+    ha = HomeAssistant({}, tmp_path)
+    (tmp_path / ".storage").mkdir()
+    (tmp_path / ".storage/core.entity_registry").write_text(
+        json.dumps(
+            {
+                "data": {
+                    "entities": [
+                        {
+                            "unique_id": payload["unique_id"],
+                            "entity_id": "sensor.renamed",
+                            "platform": "mqtt",
+                        }
+                    ]
+                }
+            }
+        )
+    )
     ha.refresh_entities()
-    broker=Broker(store,{"mqtt_host":"host"},ha)
-    old=broker.view()[0]
-    assert old["entity"]=="sensor.renamed" and old["topic"]=="original/config"
-    assert old["settings"]=={"template":"sensor","subpath":"hum","state_topic":""}
-    store.queue(d["id"],"th","second",broker.identity,"second/config",dict(payload,name="Other"))
-    assert len(broker.view())==2
-    assert json.loads(store.publication(d["id"],"legacy")["payload"])==payload
+    broker = Broker(store, {"mqtt_host": "host"}, ha)
+    old = broker.view()[0]
+    assert old["entity"] == "sensor.renamed" and old["topic"] == "original/config"
+    assert old["settings"] == {"template": "sensor", "subpath": "hum", "state_topic": ""}
+    store.queue(
+        d["id"], "th", "second", broker.identity, "second/config", dict(payload, name="Other")
+    )
+    assert len(broker.view()) == 2
+    assert json.loads(store.publication(d["id"], "legacy")["payload"]) == payload
 
 
-def test_telemetry_without_discovery(tmp_path,monkeypatch):
+def test_telemetry_without_discovery(tmp_path, monkeypatch):
     class Client:
-        topics=set()
-        async def subscribe(self,topic):self.topics.add(topic)
-        async def unsubscribe(self,topic):self.topics.remove(topic)
-    now=1000
-    monkeypatch.setattr("lighthub_core.broker.monotonic",lambda:now)
-    store=Store(tmp_path)
-    info={"mac":"AABBCCDDEEFF","etag":"v1"}
-    ram=b'{"mqtt":["room","host"],"topics":{"root":"lab"}}'
-    device=store.save(Snapshot(info,None,ram),"Room","192.0.2.1",80)
-    card=store.devices()[0]
-    broker=Broker(store,{"mqtt_host":"host"})
-    broker.client=Client()
+        def __init__(self):
+            self.topics = set()
+
+        async def subscribe(self, topic):
+            self.topics.add(topic)
+
+        async def unsubscribe(self, topic):
+            self.topics.remove(topic)
+
+    now = 1000
+    monkeypatch.setattr("lighthub_core.broker.monotonic", lambda: now)
+    store = Store(tmp_path)
+    info = {"mac": "AABBCCDDEEFF", "etag": "v1"}
+    ram = b'{"mqtt":["room","host"],"topics":{"root":"lab"}}'
+    device = store.save(Snapshot(info, None, ram), "Room", "192.0.2.1", 80)
+    card = store.devices()[0]
+    broker = Broker(store, {"mqtt_host": "host"})
+    broker.client = Client()
     asyncio.run(broker.subscriptions())
-    def message(key,value,retained=False):
-        broker.receive(SimpleNamespace(topic="lab/room/$"+key,payload=value.encode(),retain=retained))
-    message("state","ready",True)
-    message("info",json.dumps(info),True)
-    assert broker.telemetry(card)["state"]=="retained"
-    message("stats/uptime","1234")
-    message("stats/freeheap","20200")
-    assert broker.telemetry(card)=={"state":"online","uptime":1234,"freeheap":20200,"changed":False}
-    message("info",json.dumps(dict(info,busy=1,etag="v2")))
-    assert broker.telemetry(card)["state"]=="busy" and broker.telemetry(card)["changed"]
-    message("info",'{"mac":"other"}')
-    assert broker.telemetry(card)=={"state":"mismatch"}
-    message("info",json.dumps(info))
-    now+=100
-    assert broker.telemetry(card)["state"]=="stale" and "uptime" not in broker.telemetry(card)
-    message("state","disconnected")
-    assert broker.telemetry(card)=={"state":"offline"}
-    store.save(Snapshot(info,None,ram.replace(b"room",b"new")),"Room","192.0.2.1",80)
+
+    def message(key, value, retained=False):
+        broker.receive(
+            SimpleNamespace(topic="lab/room/$" + key, payload=value.encode(), retain=retained)
+        )
+
+    message("state", "ready", True)
+    message("info", json.dumps(info), True)
+    assert broker.telemetry(card)["state"] == "retained"
+    message("stats/uptime", "1234")
+    message("stats/freeheap", "20200")
+    assert broker.telemetry(card) == {
+        "state": "online",
+        "uptime": 1234,
+        "freeheap": 20200,
+        "changed": False,
+    }
+    message("info", json.dumps(dict(info, busy=1, etag="v2")))
+    assert broker.telemetry(card)["state"] == "busy" and broker.telemetry(card)["changed"]
+    message("info", '{"mac":"other"}')
+    assert broker.telemetry(card) == {"state": "mismatch"}
+    message("info", json.dumps(info))
+    now += 100
+    assert broker.telemetry(card)["state"] == "stale" and "uptime" not in broker.telemetry(card)
+    message("state", "disconnected")
+    assert broker.telemetry(card) == {"state": "offline"}
+    store.save(Snapshot(info, None, ram.replace(b"room", b"new")), "Room", "192.0.2.1", 80)
     asyncio.run(broker.subscriptions())
-    assert "lab/new/$state" in broker.client.topics and "lab/room/$state" not in broker.client.topics
+    assert (
+        "lab/new/$state" in broker.client.topics and "lab/room/$state" not in broker.client.topics
+    )
     store.forget_device(device)
     asyncio.run(broker.subscriptions())
     assert not broker.client.topics
@@ -142,8 +185,8 @@ def test_discovery_lifecycle(tmp_path):
                     copy = await anext(late.messages)
                     assert copy.retain and copy.payload == msg.payload
                 await ha.publish(relay["state"], "ON", qos=1)
-                light_id=broker.view()[0]["id"]
-                await broker.publish(device, summary, relay, "Renamed",publication_id=light_id)
+                light_id = broker.view()[0]["id"]
+                await broker.publish(device, summary, relay, "Renamed", publication_id=light_id)
                 update = await anext(ha.messages)
                 assert (
                     str(update.topic) == topic
@@ -180,24 +223,47 @@ def test_discovery_lifecycle(tmp_path):
                 assert not logs.topics
                 with pytest.raises(StudioError):
                     await broker.remove(device["id"], "unknown")
-                sensor=channels(json.loads(ram),info)[1]
-                assert sensor["emits"]==["th/2hum","lab/s_out/temp2"]
-                for path,kind,value in zip(sensor["emits"],["humidity","temperature"],["31.50","23.00"],strict=True):
-                    await ha.publish(path,value,qos=1,retain=True)
-                    await broker.publish(device,summary,sensor,kind,kind,state_topic=path)
-                    msg=await anext(ha.messages)
-                    assert json.loads(msg.payload)["state_topic"]==path
-                while any(p["value"] is None for p in broker.view()):await asyncio.sleep(.01)
-                hum,temp=broker.view()
-                assert hum["id"]!=temp["id"] and [hum["value"],temp["value"]]==["31.50","23.00"]
-                with pytest.raises(StudioError,match="уже используется"):
-                    await broker.publish(device,summary,sensor,"Copy","sensor",state_topic="th/2hum")
-                await broker.publish(device,summary,sensor,"New","temperature",state_topic="th/2temp",publication_id=temp["id"])
-                msg=await anext(ha.messages)
-                assert str(msg.topic)==temp["topic"] and json.loads(msg.payload)["state_topic"]=="th/2temp"
-                assert "lab/s_out/temp2" not in broker.subscribed and broker.view()[1]["value"] is None
-                await broker.remove(device["id"],hum["id"])
-                assert not (await anext(ha.messages)).payload and broker.view()[0]["id"]==temp["id"]
+                sensor = channels(json.loads(ram), info)[1]
+                assert sensor["emits"] == ["th/2hum", "lab/s_out/temp2"]
+                for path, kind, value in zip(
+                    sensor["emits"], ["humidity", "temperature"], ["31.50", "23.00"], strict=True
+                ):
+                    await ha.publish(path, value, qos=1, retain=True)
+                    await broker.publish(device, summary, sensor, kind, kind, state_topic=path)
+                    msg = await anext(ha.messages)
+                    assert json.loads(msg.payload)["state_topic"] == path
+                while any(p["value"] is None for p in broker.view()):
+                    await asyncio.sleep(0.01)
+                hum, temp = broker.view()
+                assert hum["id"] != temp["id"] and [hum["value"], temp["value"]] == [
+                    "31.50",
+                    "23.00",
+                ]
+                with pytest.raises(StudioError, match="уже используется"):
+                    await broker.publish(
+                        device, summary, sensor, "Copy", "sensor", state_topic="th/2hum"
+                    )
+                await broker.publish(
+                    device,
+                    summary,
+                    sensor,
+                    "New",
+                    "temperature",
+                    state_topic="th/2temp",
+                    publication_id=temp["id"],
+                )
+                msg = await anext(ha.messages)
+                assert (
+                    str(msg.topic) == temp["topic"]
+                    and json.loads(msg.payload)["state_topic"] == "th/2temp"
+                )
+                assert (
+                    "lab/s_out/temp2" not in broker.subscribed and broker.view()[1]["value"] is None
+                )
+                await broker.remove(device["id"], hum["id"])
+                assert (
+                    not (await anext(ha.messages)).payload and broker.view()[0]["id"] == temp["id"]
+                )
                 assert "th/2hum" not in broker.subscribed
         finally:
             runner.cancel()

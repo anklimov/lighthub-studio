@@ -61,8 +61,8 @@ class Store:
         # without touching retained topics, payloads, or pending actions.
         with self.db:
             self.db.execute("BEGIN")
-            columns=self.db.execute("PRAGMA table_info(publication)").fetchall()
-            legacy=columns and not any(c["name"]=="settings" for c in columns)
+            columns = self.db.execute("PRAGMA table_info(publication)").fetchall()
+            legacy = columns and not any(c["name"] == "settings" for c in columns)
             if legacy:
                 self.db.execute("ALTER TABLE publication RENAME TO publication_v7")
             self.db.execute("""CREATE TABLE IF NOT EXISTS publication (
@@ -260,10 +260,11 @@ class Store:
 
     def publication(self, device, channel):
         return self.db.execute(
-            "SELECT * FROM publication WHERE device=? AND channel=? AND action!='removed'", (device, channel)
+            "SELECT * FROM publication WHERE device=? AND channel=? AND action!='removed'",
+            (device, channel),
         ).fetchone()
 
-    def queue(self, device, key, channel, broker, topic, payload,settings=None):
+    def queue(self, device, key, channel, broker, topic, payload, settings=None):
         with self.db:
             self.db.execute(
                 """

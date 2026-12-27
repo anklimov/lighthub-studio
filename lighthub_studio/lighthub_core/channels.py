@@ -97,7 +97,11 @@ def render(channel, template=None, subpath="", state_topic=""):
         raise StudioError("Укажите подканал без начального и конечного /.")
     tail = "/" + subpath if subpath else ""
     command = channel["command"] + tail
-    if state_topic and (re.search(r"[+#\x00-\x1f]",state_topic) or state_topic.strip()!=state_topic or "${" in state_topic):
+    if state_topic and (
+        re.search(r"[+#\x00-\x1f]", state_topic)
+        or state_topic.strip() != state_topic
+        or "${" in state_topic
+    ):
         raise StudioError("Укажите полный MQTT-топик без масок и переменных.")
     state = state_topic or channel["state"] + tail
     domain = {
@@ -108,8 +112,8 @@ def render(channel, template=None, subpath="", state_topic=""):
         "thermostat": "climate",
         "ac": "climate",
         "value": "sensor",
-        "temperature":"sensor",
-        "humidity":"sensor",
+        "temperature": "sensor",
+        "humidity": "sensor",
     }.get(kind, kind)
     data = {
         "availability_topic": channel["availability"],
@@ -123,8 +127,12 @@ def render(channel, template=None, subpath="", state_topic=""):
 
     if domain in ("sensor", "binary_sensor"):
         data.update(state_topic=state + ("/set" if kind == "value" and not state_topic else ""))
-        if kind in ("temperature","humidity"):
-            data.update(device_class=kind,unit_of_measurement="°C" if kind=="temperature" else "%",state_class="measurement")
+        if kind in ("temperature", "humidity"):
+            data.update(
+                device_class=kind,
+                unit_of_measurement="°C" if kind == "temperature" else "%",
+                state_class="measurement",
+            )
     elif domain == "climate":
         pair("mode_", "/cmd")
         pair("temperature_", "/set")

@@ -85,42 +85,42 @@ test('syntax errors, duplicate keys and broken references', () => {
   assert.equal(projectGraph(patch(doc, ['items', 'door'], [6, 25])).issues.length, 0)
 })
 
-test('delete missing target once or everywhere, preserving inherited outputs, nested fields and ordered arrays',()=>{
-  const raw=`{"can":{"addr":14},"items":{"ok":[[6,91],22],"g":[7,["bad","ok","bad"]]},
+test('delete missing target once or everywhere, preserving inherited outputs, nested fields and ordered arrays', () => {
+  const raw = `{"can":{"addr":14},"items":{"ok":[[6,91],22],"g":[7,["bad","ok","bad"]]},
     "in":[{"#":54,"item":"bad","emit":"leak","scmd":"OFF","rcmd":"ON"},
     {"#":55,"act":[{"click":{"item":"bad/cmd","icmd":"ON","can":[11,12,"cmd"],"map":[1.2300,3]},
     "dclick":[{"item":"ok","icmd":"OFF"},{"item":"bad/cmd","icmd":"OFF"},{"item":"bad/cmd","icmd":"FREEZE 60000"}]}]}],
     "ow":{"probe":{"item":"bad/val","emit":"temperature"}}}`
-  const g=projectGraph(raw)
-  assert.deepEqual(g.issues,[])
-  assert.equal(g.warnings.length,1)
-  assert.equal(g.wires.filter(w=>w.target==='item:bad').length,8)
-  assert.deepEqual(g.vertices.find(v=>v.title==='ok').can,['14:91'])
-  assert.deepEqual(g.vertices.find(v=>v.kind==='branch').can,['→ 11:12:cmd'])
-  for(const w of g.wires.filter(w=>w.target==='item:bad')){
-    const changed=projectGraph(removeWire(raw,w))
-    assert.equal(changed.wires.filter(w=>w.target==='item:bad').length,7)
+  const g = projectGraph(raw)
+  assert.deepEqual(g.issues, [])
+  assert.equal(g.warnings.length, 1)
+  assert.equal(g.wires.filter((w) => w.target === 'item:bad').length, 8)
+  assert.deepEqual(g.vertices.find((v) => v.title === 'ok').can, ['14:91'])
+  assert.deepEqual(g.vertices.find((v) => v.kind === 'branch').can, ['→ 11:12:cmd'])
+  for (const w of g.wires.filter((w) => w.target === 'item:bad')) {
+    const changed = projectGraph(removeWire(raw, w))
+    assert.equal(changed.wires.filter((w) => w.target === 'item:bad').length, 7)
   }
-  const result=removeMissing(raw,'item:bad')
+  const result = removeMissing(raw, 'item:bad')
   assert.ok(result.includes('1.2300'))
-  const updated=projectGraph(result)
-  assert.deepEqual(updated.warnings,[])
-  assert.deepEqual(updated.doc.items.g[1],['ok'])
-  assert.deepEqual(updated.doc.ow.probe,{emit:'temperature'})
-  assert.deepEqual(updated.doc.in[1].act[0].dclick,[{item:'ok',icmd:'OFF'}])
-  assert.equal(updated.doc.in[0].emit,'leak')
-  assert.equal(updated.doc.in[0].item,undefined)
-  assert.deepEqual(updated.doc.in[1].act[0].click.can,[11,12,'cmd'])
-  assert.throws(()=>removeMissing(raw,'item:ok'))
+  const updated = projectGraph(result)
+  assert.deepEqual(updated.warnings, [])
+  assert.deepEqual(updated.doc.items.g[1], ['ok'])
+  assert.deepEqual(updated.doc.ow.probe, { emit: 'temperature' })
+  assert.deepEqual(updated.doc.in[1].act[0].dclick, [{ item: 'ok', icmd: 'OFF' }])
+  assert.equal(updated.doc.in[0].emit, 'leak')
+  assert.equal(updated.doc.in[0].item, undefined)
+  assert.deepEqual(updated.doc.in[1].act[0].click.can, [11, 12, 'cmd'])
+  assert.throws(() => removeMissing(raw, 'item:ok'))
 })
 
-test('emit with slash bypasses out, aliases expand and a bare name uses the configured prefix',()=>{
-  const doc={topics:{root:'lab',out:'out',room:'other/device/'}}
-  assert.equal(emitRoute(doc,'temp2').topic,'lab/out/temp2')
-  assert.equal(emitRoute(doc,'th/2temp').topic,'th/2temp')
-  assert.equal(emitRoute(doc,'th/2temp').suggested,'lab/out/th/2temp')
-  assert.equal(emitRoute(doc,'lab/out/th/2temp').suggested,undefined)
-  assert.equal(emitRoute(doc,'${room}t').topic,'other/device/t')
+test('emit with slash bypasses out, aliases expand and a bare name uses the configured prefix', () => {
+  const doc = { topics: { root: 'lab', out: 'out', room: 'other/device/' } }
+  assert.equal(emitRoute(doc, 'temp2').topic, 'lab/out/temp2')
+  assert.equal(emitRoute(doc, 'th/2temp').topic, 'th/2temp')
+  assert.equal(emitRoute(doc, 'th/2temp').suggested, 'lab/out/th/2temp')
+  assert.equal(emitRoute(doc, 'lab/out/th/2temp').suggested, undefined)
+  assert.equal(emitRoute(doc, '${room}t').topic, 'other/device/t')
 })
 
 test('multi-pin encoder, typed PWM and DMX aliases share the full document', () => {

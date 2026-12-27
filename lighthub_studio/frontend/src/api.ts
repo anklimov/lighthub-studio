@@ -20,7 +20,12 @@ export type Snapshot = {
   ram_size: number
   relays: Relay[]
 }
-export type Channel = Omit<Relay, 'pin'> & { pin: number | null; type: number; template: string;emits:string[] }
+export type Channel = Omit<Relay, 'pin'> & {
+  pin: number | null
+  type: number
+  template: string
+  emits: string[]
+}
 export type Device = Candidate & {
   id: string
   snapshot: Snapshot
@@ -32,14 +37,28 @@ export type Device = Candidate & {
   network?: { ip: string; gw: string; mask: string; dns: string; dhcp_fallback: number }
   syslog_port?: number
   health?: { state: 'online' | 'factory' | 'offline' | 'error'; detail: string; site?: boolean }
-  telemetry?:{state:'mismatch'|'offline'|'online'|'retained'|'stale'|'busy'|'waiting'|'broker_offline'|'ambiguous';changed?:boolean;uptime?:number;freeheap?:number}
+  telemetry?: {
+    state:
+      | 'mismatch'
+      | 'offline'
+      | 'online'
+      | 'retained'
+      | 'stale'
+      | 'busy'
+      | 'waiting'
+      | 'broker_offline'
+      | 'ambiguous'
+    changed?: boolean
+    uptime?: number
+    freeheap?: number
+  }
   portal: { server: string; uri: string; get: number; save: number }
 }
 export type Publication = {
-  id:string
-  settings?:{template:string;subpath:string;state_topic:string}
-  state_topic?:string
-  entity?:string
+  id: string
+  settings?: { template: string; subpath: string; state_topic: string }
+  state_topic?: string
+  entity?: string
   device: string
   key: string
   action: string
@@ -71,10 +90,14 @@ export async function api<T>(path: string, data?: object, method = data ? 'POST'
     throw new Error('Сеанс прерван. Откройте Studio заново.')
   const value = await res.json()
   // Only the pre-write validation response permits a confirmed resubmission.
-  if(res.status===428 && Array.isArray(value.missing) && data && !('confirmed' in data)){
-    if(!window.confirm(`${value.detail}\n\n${'approve' in data?'Утвердить эталон':'Записать в контроллер'} с отсутствующими каналами?`))
+  if (res.status === 428 && Array.isArray(value.missing) && data && !('confirmed' in data)) {
+    if (
+      !window.confirm(
+        `${value.detail}\n\n${'approve' in data ? 'Утвердить эталон' : 'Записать в контроллер'} с отсутствующими каналами?`,
+      )
+    )
       throw Error('Операция отменена.')
-    return api<T>(path,{...data,confirmed:value.missing},method)
+    return api<T>(path, { ...data, confirmed: value.missing }, method)
   }
   if (!res.ok) throw new Error(value.detail || 'Не удалось выполнить операцию.')
   return value

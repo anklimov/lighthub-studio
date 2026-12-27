@@ -1,5 +1,5 @@
 name: LightHub Studio
-version: "0.7.0"
+version: "0.8.0"
 slug: lighthub_studio
 url: https://github.com/anklimov/lighthub-studio/tree/main/lighthub_studio
 description: Визуальный редактор LightHub, JSON, защищённые снимки и MQTT Discovery

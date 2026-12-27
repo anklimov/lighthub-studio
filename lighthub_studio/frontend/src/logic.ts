@@ -53,7 +53,7 @@ export type Vertex = {
   description: string
   events: string[]
   outputs?: Record<string, Path>
-  emits?: {value:string;path:Path}[]
+  emits?: { value: string; path: Path }[]
   can?: string[]
   position: Point
 }
@@ -151,12 +151,13 @@ export function patch(text: string, path: Path, value: unknown) {
   const tree = parseTree(text)
   // jsonc-parser 3.x leaves the final character of a compact array's last
   // element behind. Cut from the previous element's end, including the comma.
-  const index=path.at(-1)
-  if(tree && value===undefined && typeof index==='number' && index>0){
-    const siblings=findNodeAtLocation(tree,path.slice(0,-1))?.children
-    if(siblings?.length===index+1){
-      const prev=siblings[index-1],last=siblings[index]
-      return text.slice(0,prev.offset+prev.length)+text.slice(last.offset+last.length)
+  const index = path.at(-1)
+  if (tree && value === undefined && typeof index === 'number' && index > 0) {
+    const siblings = findNodeAtLocation(tree, path.slice(0, -1))?.children
+    if (siblings?.length === index + 1) {
+      const prev = siblings[index - 1],
+        last = siblings[index]
+      return text.slice(0, prev.offset + prev.length) + text.slice(last.offset + last.length)
     }
   }
   if (tree && findNodeAtLocation(tree, path) && value !== undefined)
@@ -200,48 +201,62 @@ export function removeWire(text: string, wire: Wire) {
   const { path, defaults } = wire
   if (wire.role === 'branch') throw Error('Выберите клавишу.')
   const doc = JSON.parse(text)
-  const action = at(doc,path)
-  const base = defaults && at(doc,defaults)
-  if(wire.ref && !isObject(action)){
+  const action = at(doc, path)
+  const base = defaults && at(doc, defaults)
+  if (wire.ref && !isObject(action)) {
     // Driver arguments are positional. Only group members can be spliced.
-    return patch(text,wire.ref,wire.role==='reference' && typeof path.at(-1)==='number'?null:undefined)
+    return patch(
+      text,
+      wire.ref,
+      wire.role === 'reference' && typeof path.at(-1) === 'number' ? null : undefined,
+    )
   }
   // An absent item falls back to the input's default, even on a different
   // command. An explicit JSON null suppresses that fallback in executeCommand.
-  const fallback=isObject(base) && typeof base.item==='string'
-  const shared=isObject(base) && (base.can!=null || (wire.stringAction && base.emit!=null))
-  if(wire.inherited && defaults){
-    const siblings=projectGraph(text).wires.filter(w=>w.source===wire.source && w.inherited)
-    if(siblings.length===1)return patch(text,[...defaults,'item'],undefined)
+  const fallback = isObject(base) && typeof base.item === 'string'
+  const shared = isObject(base) && (base.can != null || (wire.stringAction && base.emit != null))
+  if (wire.inherited && defaults) {
+    const siblings = projectGraph(text).wires.filter((w) => w.source === wire.source && w.inherited)
+    if (siblings.length === 1) return patch(text, [...defaults, 'item'], undefined)
   }
-  if(wire.role==='group' && isObject(action) && Object.keys(action).length===1 && typeof path.at(-1)==='number')
-    return patch(text,path,undefined)
-  if (wire.stringAction && shared)
-    return patch(text,path,{item:null,icmd:action,ecmd:action})
-  if (isObject(action) && (fallback || shared || wire.role!=='command' ||
-      Object.keys(action).some(k=>!['item','icmd','irev'].includes(k))))
-    return patch(text,[...path,'item'],fallback?null:undefined)
+  if (
+    wire.role === 'group' &&
+    isObject(action) &&
+    Object.keys(action).length === 1 &&
+    typeof path.at(-1) === 'number'
+  )
+    return patch(text, path, undefined)
+  if (wire.stringAction && shared) return patch(text, path, { item: null, icmd: action, ecmd: action })
+  if (
+    isObject(action) &&
+    (fallback ||
+      shared ||
+      wire.role !== 'command' ||
+      Object.keys(action).some((k) => !['item', 'icmd', 'irev'].includes(k)))
+  )
+    return patch(text, [...path, 'item'], fallback ? null : undefined)
   if (typeof path.at(-1) === 'number') {
     const parent = path.slice(0, -1)
-    if ((at(doc, parent) as unknown[]).length === 1 && typeof parent.at(-1)==='string')
+    if ((at(doc, parent) as unknown[]).length === 1 && typeof parent.at(-1) === 'string')
       return patch(text, parent, fallback ? '' : undefined)
   }
   // An empty string explicitly suppresses the default item action.
   return patch(text, path, wire.inherited && wire.order === undefined ? '' : undefined)
 }
 
-export function removeMissing(text:string,id:string) {
-  const graph=projectGraph(text)
-  if(!graph.vertices.some(v=>v.id===id && v.kind==='missing')) throw Error('Выберите отсутствующий канал.')
+export function removeMissing(text: string, id: string) {
+  const graph = projectGraph(text)
+  if (!graph.vertices.some((v) => v.id === id && v.kind === 'missing'))
+    throw Error('Выберите отсутствующий канал.')
   // Reverse document order keeps array indices valid. Inherited commands
   // share one actual item field; remove it only once, keeping CAN and emit.
-  const defaults=new Set<string>()
-  for(const w of graph.wires.reverse()){
-    if(w.target!==id)continue
-    if(w.inherited && w.defaults) defaults.add(JSON.stringify(w.defaults))
-    else text=removeWire(text,w)
+  const defaults = new Set<string>()
+  for (const w of graph.wires.reverse()) {
+    if (w.target !== id) continue
+    if (w.inherited && w.defaults) defaults.add(JSON.stringify(w.defaults))
+    else text = removeWire(text, w)
   }
-  for(const path of defaults) text=patch(text,[...JSON.parse(path),'item'],undefined)
+  for (const path of defaults) text = patch(text, [...JSON.parse(path), 'item'], undefined)
   return text
 }
 
@@ -288,27 +303,31 @@ function children(value: unknown): [string | number, unknown][] {
   return isObject(value) ? Object.entries(value) : []
 }
 
-export function emitRoute(doc:Obj,value:string){
-  const topics=isObject(doc.topics)?doc.topics:{}
-  const root=typeof topics.root==='string'?topics.root:'myhome'
-  const out=typeof topics.out==='string'?topics.out:'s_out'
-  const prefix=`${root}/${out}/`
-  const expanded=value.replace(/\$\{([^}]+)\}/g,(token,key)=>typeof topics[key]==='string'?topics[key]:token)
-  const absolute=expanded.includes('/')
-  const topic=absolute?expanded:prefix+value
-  const tail=value.replace(/^\/+/,'')
-  const suggested=absolute&&!topic.startsWith(prefix)&&!value.includes('${')&&!tail.startsWith(root+'/')?
-    prefix+(tail.startsWith(out+'/')?tail.slice(out.length+1):tail):undefined
-  return {topic,absolute,suggested}
+export function emitRoute(doc: Obj, value: string) {
+  const topics = isObject(doc.topics) ? doc.topics : {}
+  const root = typeof topics.root === 'string' ? topics.root : 'myhome'
+  const out = typeof topics.out === 'string' ? topics.out : 's_out'
+  const prefix = `${root}/${out}/`
+  const expanded = value.replace(/\$\{([^}]+)\}/g, (token, key) =>
+    typeof topics[key] === 'string' ? topics[key] : token,
+  )
+  const absolute = expanded.includes('/')
+  const topic = absolute ? expanded : prefix + value
+  const tail = value.replace(/^\/+/, '')
+  const suggested =
+    absolute && !topic.startsWith(prefix) && !value.includes('${') && !tail.startsWith(root + '/')
+      ? prefix + (tail.startsWith(out + '/') ? tail.slice(out.length + 1) : tail)
+      : undefined
+  return { topic, absolute, suggested }
 }
 
 function dependencies(doc: Obj, vertices: Vertex[], wires: Wire[]) {
   for (const v of vertices) {
     const data = at(doc, v.path)
-    function can(value:unknown){
-      if(Array.isArray(value)&&value.length>=2&&value.slice(0,2).every(Number.isInteger)){
-        const label='→ '+value.join(':')
-        if(!v.can?.includes(label))(v.can??=[]).push(label)
+    function can(value: unknown) {
+      if (Array.isArray(value) && value.length >= 2 && value.slice(0, 2).every(Number.isInteger)) {
+        const label = '→ ' + value.join(':')
+        if (!v.can?.includes(label)) (v.can ??= []).push(label)
       }
     }
     function reference(
@@ -341,8 +360,13 @@ function dependencies(doc: Obj, vertices: Vertex[], wires: Wire[]) {
         stringAction: typeof action === 'string',
         inherited,
         order: command ? arrayIndex : undefined,
-        defaults: (v.kind==='input'||v.kind==='branch') && path.length>v.path.length &&
-          path[v.path.length]!=='act' && !path.slice(v.path.length+1).includes('act') ? v.path : undefined,
+        defaults:
+          (v.kind === 'input' || v.kind === 'branch') &&
+          path.length > v.path.length &&
+          path[v.path.length] !== 'act' &&
+          !path.slice(v.path.length + 1).includes('act')
+            ? v.path
+            : undefined,
       })
     }
     function visit(value: unknown, path: Path, event: string, role: Wire['role'], fallback?: unknown) {
@@ -350,13 +374,14 @@ function dependencies(doc: Obj, vertices: Vertex[], wires: Wire[]) {
         value.forEach((entry, i) => visit(entry, [...path, i], event, role, fallback))
       } else if (isObject(value)) {
         can(value.can)
-        if (typeof value.emit === 'string') (v.emits ??= []).push({value:value.emit,path:[...path,'emit']})
+        if (typeof value.emit === 'string')
+          (v.emits ??= []).push({ value: value.emit, path: [...path, 'emit'] })
         if ('act' in value) {
           visit(value.act, [...path, 'act'], event, role)
           return
         }
         if ('item' in value || (fallback && (value.icmd || value.irev)))
-          reference(path, 'item' in value?value.item:fallback, event, role, value, !('item' in value))
+          reference(path, 'item' in value ? value.item : fallback, event, role, value, !('item' in value))
         for (const [key, nested] of Object.entries(value)) {
           if (key === 'item' || key.startsWith('@')) continue
           if (isObject(nested) || Array.isArray(nested)) visit(nested, [...path, key], key || event, role)
@@ -368,7 +393,7 @@ function dependencies(doc: Obj, vertices: Vertex[], wires: Wire[]) {
       visit(data, v.path, 'Температура', 'measure')
     } else if ((v.kind === 'branch' || v.kind === 'input') && isObject(data)) {
       can(data.can)
-      if (typeof data.emit === 'string') v.emits = [{value:data.emit,path:[...v.path,'emit']}]
+      if (typeof data.emit === 'string') v.emits = [{ value: data.emit, path: [...v.path, 'emit'] }]
       const start = wires.length
       for (const event of v.events) {
         const measure = ['temp', 'hum'].includes(event)
@@ -395,10 +420,11 @@ function dependencies(doc: Obj, vertices: Vertex[], wires: Wire[]) {
         )
       }
     } else if (Array.isArray(data)) {
-      const verb=data[0]
-      const number=Array.isArray(verb)?verb[1]:isObject(verb)?verb.can:undefined
-      const address=isObject(doc.can)?doc.can.addr:undefined
-      if(Number.isInteger(number))v.can=[Number.isInteger(address)?`${address}:${number}`:String(number)]
+      const verb = data[0]
+      const number = Array.isArray(verb) ? verb[1] : isObject(verb) ? verb.can : undefined
+      const address = isObject(doc.can) ? doc.can.addr : undefined
+      if (Number.isInteger(number))
+        v.can = [Number.isInteger(address) ? `${address}:${number}` : String(number)]
       const type = driver(data),
         arg = data[1],
         path = [...v.path, 1]
@@ -430,7 +456,7 @@ function dependencies(doc: Obj, vertices: Vertex[], wires: Wire[]) {
 }
 
 export const nodeHeight = (v: Vertex) =>
-  (v.can?.length?24:0)+
+  (v.can?.length ? 24 : 0) +
   126 +
   v.events.length * 29 +
   (v.emits?.length ? 24 : 0) +
@@ -651,7 +677,7 @@ export function projectGraph(
   }
   dependencies(doc, vertices, wires)
   const ids = new Set(vertices.map((v) => v.id))
-  const warnings:string[]=[]
+  const warnings: string[] = []
   for (const { target } of wires) {
     if (ids.has(target)) continue
     const key = target.slice(5)

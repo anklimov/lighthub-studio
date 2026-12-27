@@ -68,30 +68,33 @@ def mqtt_profile(config):
     prefix = f"{root}/{device}"
     if len(prefix + "/$state") >= 32:
         return None
-    return prefix,f"{root}/{out}",broadcast
+    return prefix, f"{root}/{out}", broadcast
 
 
-def emit_topics(value,topics,out):
-    if isinstance(value,list):
-        for child in value:yield from emit_topics(child,topics,out)
-    elif isinstance(value,dict):
-        for k,v in value.items():
-            if k=="emit" and isinstance(v,str) and v:
+def emit_topics(value, topics, out):
+    if isinstance(value, list):
+        for child in value:
+            yield from emit_topics(child, topics, out)
+    elif isinstance(value, dict):
+        for k, v in value.items():
+            if k == "emit" and isinstance(v, str) and v:
                 # LightHub executeCommand: only a bare emit is relative to T_OUT.
                 def expand(m):
-                    alias=topics.get(m[1])
-                    return alias if isinstance(alias,str) else m[0]
-                full=re.sub(r"\$\{([^}]+)\}",expand,v)
-                if "${" not in full and not re.search(r"[+#\x00-\x1f]",full):
+                    alias = topics.get(m[1])
+                    return alias if isinstance(alias, str) else m[0]
+
+                full = re.sub(r"\$\{([^}]+)\}", expand, v)
+                if "${" not in full and not re.search(r"[+#\x00-\x1f]", full):
                     yield full if "/" in full else f"{out}/{v}"
-            elif not k.startswith("@"):yield from emit_topics(v,topics,out)
+            elif not k.startswith("@"):
+                yield from emit_topics(v, topics, out)
 
 
 def channels(config, info):
-    profile=mqtt_profile(config)
+    profile = mqtt_profile(config)
     if not profile:
         return []
-    prefix,out,broadcast=profile
+    prefix, out, broadcast = profile
     result = []
     build = info.get("build", {})
     if not isinstance(build, dict) or not isinstance(build.get("protected", []), list):
@@ -124,7 +127,9 @@ def channels(config, info):
                 "broadcast": broadcast,
                 "command": command,
                 "state": state,
-                "emits":list(dict.fromkeys(emit_topics(item[1],config.get("topics",{}),out))) if len(item)>1 else [],
+                "emits": list(dict.fromkeys(emit_topics(item[1], config.get("topics", {}), out)))
+                if len(item) > 1
+                else [],
                 "availability": prefix + "/$state",
                 "identity": prefix + "/$info",
             }

@@ -84,8 +84,8 @@ class Selection(BaseModel):
     snapshot: str
     template: str | None = None
     subpath: str = Field(default="", max_length=50)
-    state_topic:str=Field(default="",max_length=63)
-    publication_id:str|None=Field(default=None,pattern=r"^[a-f0-9]{32}$")
+    state_topic: str = Field(default="", max_length=63)
+    publication_id: str | None = Field(default=None, pattern=r"^[a-f0-9]{32}$")
 
 
 class Publish(Access, Selection):
@@ -117,7 +117,7 @@ class Readopt(BaseModel):
 
 
 class Operation(Access):
-    confirmed:list[str]=Field(default_factory=list)
+    confirmed: list[str] = Field(default_factory=list)
     snapshot: str
     action: Action
     new_password: SecretStr = SecretStr("")
@@ -155,7 +155,7 @@ class Restore(Transfer):
 
 
 class Draft(BaseModel):
-    confirmed:list[str]=Field(default_factory=list)
+    confirmed: list[str] = Field(default_factory=list)
     base: int | None = Field(default=None, ge=1)
     revision: int = Field(ge=1)
     text: str = Field(max_length=524288)
@@ -234,7 +234,7 @@ def create_app(path, options, dev=False):
                     "state": "offline" if isinstance(exc, Unreachable) else "error",
                     "detail": exc.message,
                 }
-            if access.default and not isinstance(exc,MissingItems):
+            if access.default and not isinstance(exc, MissingItems):
                 raise StudioError("Вход с заводским паролем. " + exc.message, exc.status) from None
             raise
         finally:
@@ -288,8 +288,10 @@ def create_app(path, options, dev=False):
 
     @app.exception_handler(StudioError)
     async def known(request, exc):
-        if isinstance(exc,MissingItems):
-            return JSONResponse({"detail":exc.message,"missing":exc.keys},status_code=exc.status)
+        if isinstance(exc, MissingItems):
+            return JSONResponse(
+                {"detail": exc.message, "missing": exc.keys}, status_code=exc.status
+            )
         return error(exc.message, exc.status)
 
     @app.exception_handler(RequestValidationError)
@@ -319,7 +321,10 @@ def create_app(path, options, dev=False):
 
     @app.get("/api/v1/devices")
     async def devices():
-        return [dict(d, health=health.get(d["id"]),telemetry=broker.telemetry(d)) for d in store.devices()]
+        return [
+            dict(d, health=health.get(d["id"]), telemetry=broker.telemetry(d))
+            for d in store.devices()
+        ]
 
     @app.put("/api/v1/preferences/backup")
     async def preference(data: Preference):
@@ -613,14 +618,20 @@ def create_app(path, options, dev=False):
     @app.post("/api/v1/devices/{device}/preview")
     async def preview(device: str, data: Selection):
         channel = selected(device, data)
-        domain, fields = render(channel, data.template, data.subpath,data.state_topic)
+        domain, fields = render(channel, data.template, data.subpath, data.state_topic)
         await asyncio.to_thread(ha.refresh)
-        matches,groups=ha.conflicts(fields,decode(store.snapshot(device).ram),data.key)
+        matches, groups = ha.conflicts(fields, decode(store.snapshot(device).ram), data.key)
+        conflict = None
+        try:
+            broker.check_destination(device, data.key, data.publication_id, domain, fields)
+        except StudioError as exc:
+            conflict = exc.message
         return {
+            "conflict": conflict,
             "domain": domain,
             "fields": fields,
             "matches": matches,
-            "groups":groups,
+            "groups": groups,
             "status": ha.status,
             "skip": ha.skip,
         }

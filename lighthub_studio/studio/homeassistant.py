@@ -17,24 +17,29 @@ class HomeAssistant:
         self.topics = set()
         self.status = "unavailable"
         self._files = {}
-        self._registry_stamp=None
-        self._entities={}
+        self._registry_stamp = None
+        self._entities = {}
 
     def refresh_entities(self):
-        path=self.root/".storage/core.entity_registry"
+        path = self.root / ".storage/core.entity_registry"
         try:
-            stamp=path.stat().st_mtime_ns
-            if stamp==self._registry_stamp:return
-            entries=json.loads(path.read_bytes())["data"]["entities"]
-            self._entities={e["unique_id"]:e["entity_id"] for e in entries
-                if e.get("platform")=="mqtt" and str(e.get("unique_id","")).startswith("lh_")
-                and re.fullmatch(r"[a-z0-9_]+\.[a-z0-9_]+",e.get("entity_id",""))}
-            self._registry_stamp=stamp
-        except (OSError,ValueError,TypeError,KeyError,AttributeError,RecursionError):
-            self._entities={}
-            self._registry_stamp=None
+            stamp = path.stat().st_mtime_ns
+            if stamp == self._registry_stamp:
+                return
+            entries = json.loads(path.read_bytes())["data"]["entities"]
+            self._entities = {
+                e["unique_id"]: e["entity_id"]
+                for e in entries
+                if e.get("platform") == "mqtt"
+                and str(e.get("unique_id", "")).startswith("lh_")
+                and re.fullmatch(r"[a-z0-9_]+\.[a-z0-9_]+", e.get("entity_id", ""))
+            }
+            self._registry_stamp = stamp
+        except (OSError, ValueError, TypeError, KeyError, AttributeError, RecursionError):
+            self._entities = {}
+            self._registry_stamp = None
 
-    def entity(self,uid):
+    def entity(self, uid):
         return self._entities.get(uid)
 
     def refresh(self):
@@ -73,7 +78,7 @@ class HomeAssistant:
                 node = yaml.compose(p.read_bytes(), Loader=yaml.BaseLoader)
                 if node:
                     walk(node, p.parent, scope)
-            except (OSError,ValueError,yaml.YAMLError):
+            except (OSError, ValueError, yaml.YAMLError):
                 issues.append("include")
 
         def walk(node, parent, scope):
@@ -139,31 +144,34 @@ class HomeAssistant:
         self.topics = topics
         self._files = files
 
-    def conflicts(self,payload,config,key):
-        profile=mqtt_profile(config)
-        direct=self.matches(payload,profile[2] if profile else "in")
-        groups=set()
+    def conflicts(self, payload, config, key):
+        profile = mqtt_profile(config)
+        direct = self.matches(payload, profile[2] if profile else "in")
+        groups = set()
         if profile and any(k.endswith("command_topic") for k in payload):
-            prefix,out,bcst=profile
-            roots=(prefix,out,prefix.split("/")[0]+"/"+bcst)
+            prefix, out, bcst = profile
+            roots = (prefix, out, prefix.split("/")[0] + "/" + bcst)
             # A YAML light may drive this output through a nested GROUP.
-            parents={}
-            for name,spec in config.get("items",{}).items():
-                if driver(spec)!=7 or len(spec)<2 or not isinstance(spec[1],list):continue
+            parents = {}
+            for name, spec in config.get("items", {}).items():
+                if driver(spec) != 7 or len(spec) < 2 or not isinstance(spec[1], list):
+                    continue
                 for member in spec[1]:
-                    item=member.get("item") if isinstance(member,dict) else member
-                    if isinstance(item,str):
-                        parents.setdefault(item.split("/")[0],set()).add(name)
-            todo=[key]
-            visited={key}
+                    item = member.get("item") if isinstance(member, dict) else member
+                    if isinstance(item, str):
+                        parents.setdefault(item.split("/")[0], set()).add(name)
+            todo = [key]
+            visited = {key}
             while todo:
-                for name in parents.get(todo.pop(),set())-visited:
+                for name in parents.get(todo.pop(), set()) - visited:
                     visited.add(name)
                     todo.append(name)
                     for root in roots:
-                        base=f"{root}/{name}"
-                        groups.update(t for t in self.topics if t==base or t.startswith(base+"/"))
-        return direct,sorted(groups)
+                        base = f"{root}/{name}"
+                        groups.update(
+                            t for t in self.topics if t == base or t.startswith(base + "/")
+                        )
+        return direct, sorted(groups)
 
     def matches(self, payload, broadcast="in"):
         # Also compare the broadcast path in installations using <root>/in/<item>.
