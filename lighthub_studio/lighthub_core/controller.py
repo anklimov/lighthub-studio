@@ -182,6 +182,26 @@ class Snapshot:
     flash: bytes | None
     ram: bytes | None
 
+    @property
+    def source(self):
+        if self.ram is not None:
+            return "ram"
+        # Matching revisions identify the source of the active configuration,
+        # not the current runtime values. Never synthesize a RAM dump or CRC.
+        if (
+            self.flash is not None
+            and self.info.get("stored") == "present"
+            and self.info.get("active")
+            and self.info.get("etag")
+            and self.info["etag"] == self.info.get("saved_etag")
+        ):
+            return "flash"
+        return None
+
+    def active_config(self):
+        raw = self.ram if self.ram is not None else self.flash if self.source == "flash" else None
+        return decode(raw) if raw is not None else {}
+
     def summary(self):
         flash = decode(self.flash) if self.flash is not None else {}
         ram = decode(self.ram) if self.ram is not None else {}
@@ -191,9 +211,10 @@ class Snapshot:
             ):
                 raise StudioError("Неизвестный формат items или in.")
         info = self.info
-        active = ram.get("items", {})
+        config = flash if self.source == "flash" else ram
+        active = config.get("items", {})
         saved = flash.get("items", {})
-        channels = relays(ram, info) if "items" in ram else []
+        channels = relays(config, info) if "items" in config else []
         return {
             **fingerprints(self.flash, self.ram),
             **{
@@ -202,8 +223,9 @@ class Snapshot:
             },
             "flash_size": len(self.flash or b""),
             "ram_size": len(self.ram or b""),
+            "source": self.source,
             "items": len(active),
-            "inputs": len(ram.get("in", {})),
+            "inputs": len(config.get("in", {})),
             "relays": channels,
             "different": sum(
                 active.get(k) != saved.get(k) or (k in saved) != (k in active)
@@ -234,7 +256,7 @@ async def connection(network, ip, port, mac):
             ) as client,
         ):
             # Never follow the public PWA redirect or send credentials to it.
-            async with client.stream("GET", "/") as response:
+            async with network.request(client, "GET", "/") as response:
                 try:
                     query = parse_qs(urlsplit(response.headers.get("location", "")).query)
                 except ValueError:
@@ -268,11 +290,22 @@ async def connection(network, ip, port, mac):
         ) from None
 
 
-async def capture(network, ip, port, mac, auth, *, info_only=False, levels=False):
+async def capture(
+    network,
+    ip,
+    port,
+    mac,
+    auth,
+    *,
+    info_only=False,
+    levels=False,
+    include_ram=False,
+    verify_channel=None,
+):
     async with connection(network, ip, port, mac) as (client, _):
 
         async def read(path, limit=262144):
-            async with client.stream("GET", path, auth=auth) as response:
+            async with network.request(client, "GET", path, auth=auth) as response:
                 if response.status_code == 401:
                     raise LoginRejected("Плата отклонила логин или пароль.", 403)
                 if response.status_code != 200:
@@ -307,11 +340,29 @@ async def capture(network, ip, port, mac, auth, *, info_only=False, levels=False
             return v
 
         before = await info()
+        if verify_channel is not None:
+            # /ram/<name> serializes only one driver, unlike /ram/ (whole tree).
+            config, expected = verify_channel
+            key = expected["key"]
+            if not before["active"] or not segment(key) or key in (".", ".."):
+                raise StudioError("Канал недоступен. Обновите снимок.", 409)
+            raw = await read("/ram/" + key)
+            try:
+                item = json.loads(raw, object_pairs_hook=unique)
+            except (ValueError, RecursionError):
+                raise StudioError("Не удалось прочитать канал контроллера.", 502) from None
+            if not isinstance(item, list) or channels({**config, "items": {key: item}}, before) != [
+                expected
+            ]:
+                raise StudioError("Параметры канала изменились. Обновите снимок.", 409)
+            if before != await info():
+                raise ReadingChanged("При проверке канала изменилась конфигурация.", 409)
+            return Snapshot(before, None, None)
         if info_only:
             if levels and "log" not in before:
                 # Compatibility only for old API v1. Never keep or return the
                 # credential area of LHC3. A generated MAC may be blank on disk.
-                async with client.stream("GET", "/config.bin", auth=auth) as response:
+                async with network.request(client, "GET", "/config.bin", auth=auth) as response:
                     if response.status_code == 401:
                         raise LoginRejected("Плата отклонила логин или пароль.", 403)
                     if response.status_code == 200:
@@ -329,7 +380,7 @@ async def capture(network, ip, port, mac, auth, *, info_only=False, levels=False
                             break
             return Snapshot(before, None, None)
         flash = await read("/config.json") if before["stored"] == "present" else None
-        ram = await read("/ram/") if before["active"] else None
+        ram = await read("/ram/") if include_ram and before["active"] else None
         if before != await info():
             raise ReadingChanged("Во время чтения изменилась конфигурация. Повторите импорт.", 409)
         return Snapshot(before, flash, ram)
@@ -365,7 +416,9 @@ class ControllerAccess:
     def default(self):
         return self.verified and self.auth == self.factory
 
-    async def read(self, *, info_only=False, attempts=1, levels=False):
+    async def read(
+        self, *, info_only=False, attempts=1, levels=False, include_ram=False, verify_channel=None
+    ):
         # A rejected login is the only reason to change credentials. Never try
         # another pair after a different MAC, malformed reply or transport error.
         candidates = list(
@@ -384,6 +437,8 @@ class ControllerAccess:
                             candidates[0],
                             info_only=info_only,
                             levels=levels,
+                            include_ram=include_ram,
+                            verify_channel=verify_channel,
                         )
                     except LoginRejected:
                         candidates.pop(0)
@@ -400,7 +455,8 @@ class ControllerAccess:
                     return snap
             except StudioError as exc:
                 if (
-                    (not isinstance(exc, ReadingChanged) and exc.status != 502)
+                    include_ram
+                    or (not isinstance(exc, ReadingChanged) and exc.status != 502)
                     or attempt == attempts - 1
                     or asyncio.get_running_loop().time() >= deadline
                 ):

@@ -72,6 +72,7 @@ class Access(BaseModel):
 
 
 class Import(Address, Access):
+    include_ram: bool = False
     name: Name
     remember: bool = False
     source: Literal["file", "portal", "flash", "ram"] | None = None
@@ -113,10 +114,12 @@ class Preference(BaseModel):
 
 
 class Readopt(BaseModel):
+    include_ram: bool = False
     backup: bool | None = None
 
 
 class Operation(Access):
+    include_ram: bool = False
     confirmed: list[str] = Field(default_factory=list)
     snapshot: str
     action: Action
@@ -172,7 +175,7 @@ def error(message, status):
 def create_app(path, options, dev=False):
     store = Store(path)
     projects = Projects(store)
-    network = Network(options.get("interface_ip"))
+    network = Network(options.get("interface_ip"), request_gap_ms=options.get("http_gap_ms", 250))
     ha = HomeAssistant(options)
     logs = Logs(store, options)
     broker = Broker(store, options, ha, on_event=logs.mqtt, on_change=logs.subscriptions)
@@ -347,14 +350,11 @@ def create_app(path, options, dev=False):
                             "saved_etag",
                             "active",
                             "stored",
-                            "get",
-                            "save",
-                            "server",
-                            "uri",
                         )
                     )
                     if changed or any(
-                        now.info.get(k) != last.info.get(k) for k in ("log", "network")
+                        now.info.get(k) != last.info.get(k)
+                        for k in ("log", "network", "get", "save", "server", "uri")
                     ):
                         if changed:
                             snap = await access.read(attempts=3)
@@ -482,7 +482,9 @@ def create_app(path, options, dev=False):
                 mpu=existing["snapshot"]["mpu"] if existing else None,
                 previous=store.credentials(row) if pending and row["auth"] and data.saved else None,
             )
-            snap = await access.read(attempts=12 if existing else 1)
+            snap = await access.read(
+                attempts=12 if existing else 1, include_ram=data.include_ram or data.source == "ram"
+            )
             auth = access.auth
             if data.source == "portal":
                 data.text = await portal(portal_url, mac)
@@ -525,7 +527,7 @@ def create_app(path, options, dev=False):
         async with operations, device_lock(device):
             row = store.get(device)
             access = session(row)
-            snap = await access.read(attempts=12)
+            snap = await access.read(attempts=12, include_ram=bool(data and data.include_ram))
             store.save(
                 snap,
                 row["name"],
@@ -603,24 +605,18 @@ def create_app(path, options, dev=False):
 
     def selected(device, data):
         snap = store.snapshot(device)
-        channel = (
-            next(
-                (c for c in channels(decode(snap.ram), snap.info) if c["key"] == data.key),
-                None,
-            )
-            if snap.ram
-            else None
-        )
+        config = snap.active_config()
+        channel = next((c for c in channels(config, snap.info) if c["key"] == data.key), None)
         if not channel or store.get(device)["latest"] != data.snapshot:
             raise StudioError("Канал или снимок изменился. Обновите страницу.", 409)
-        return channel
+        return channel, config
 
     @app.post("/api/v1/devices/{device}/preview")
     async def preview(device: str, data: Selection):
-        channel = selected(device, data)
+        channel, config = selected(device, data)
         domain, fields = render(channel, data.template, data.subpath, data.state_topic)
         await asyncio.to_thread(ha.refresh)
-        matches, groups = ha.conflicts(fields, decode(store.snapshot(device).ram), data.key)
+        matches, groups = ha.conflicts(fields, config, data.key)
         conflict = None
         try:
             broker.check_destination(device, data.key, data.publication_id, domain, fields)
@@ -641,15 +637,11 @@ def create_app(path, options, dev=False):
         async with operations, device_lock(device):
             row = store.get(device)
             last = store.snapshot(device).info
-            relay = selected(device, data)
+            relay, config = selected(device, data)
             async with connected(row, data) as access:
-                snap = await access.read()
-            now = snap.summary()
-            if (
-                not snap.ram
-                or relay not in channels(decode(snap.ram), snap.info)
-                or any(now[k] != last.get(k) for k in ("etag", "mpu", "fw"))
-            ):
+                snap = await access.read(verify_channel=(config, relay))
+            now = snap.info
+            if not now.get("etag") or any(now.get(k) != last.get(k) for k in ("etag", "mpu", "fw")):
                 raise StudioError(
                     "Ревизия или параметры канала изменились. Сделайте новый снимок.",
                     409,

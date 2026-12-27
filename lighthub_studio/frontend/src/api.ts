@@ -18,6 +18,7 @@ export type Snapshot = {
   target?: string
   flash_size: number
   ram_size: number
+  source?: 'ram' | 'flash' | null
   relays: Relay[]
 }
 export type Channel = Omit<Relay, 'pin'> & {

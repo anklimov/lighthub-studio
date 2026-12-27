@@ -1,5 +1,5 @@
 name: LightHub Studio
-version: "0.8.0"
+version: "0.8.1"
 slug: lighthub_studio
 url: https://github.com/anklimov/lighthub-studio/tree/main/lighthub_studio
 description: Визуальный редактор LightHub, JSON, защищённые снимки и MQTT Discovery
@@ -34,6 +34,7 @@ options:
   log_retention_days: 90
   log_archive_limit: 100000
   interface_ip: ""
+  http_gap_ms: 250
   mqtt_host: ""
   mqtt_port: 1883
   mqtt_tls: false
@@ -53,6 +54,7 @@ schema:
   log_retention_days: int(1,3650)
   log_archive_limit: int(100,1000000)
   interface_ip: str?
+  http_gap_ms: int(0,2000)
   mqtt_host: str?
   mqtt_port: port
   mqtt_tls: bool

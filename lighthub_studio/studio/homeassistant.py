@@ -6,7 +6,7 @@ from pathlib import Path
 
 import yaml
 from lighthub_core.channels import driver
-from lighthub_core.controller import decode, mqtt_profile
+from lighthub_core.controller import mqtt_profile
 
 
 class HomeAssistant:
@@ -191,9 +191,7 @@ class HomeAssistant:
 
     def mqtt_password(self, snapshot):
         """Only for the same broker, port and non-empty user. Never transfer Supervisor tokens."""
-        if not snapshot.ram:
-            return None
-        profiles = decode(snapshot.ram).get("mqtt")
+        profiles = snapshot.active_config().get("mqtt")
         if not isinstance(profiles, list) or not profiles:
             return None
         if not isinstance(profiles[0], list):

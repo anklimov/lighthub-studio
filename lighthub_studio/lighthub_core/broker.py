@@ -9,7 +9,7 @@ import aiomqtt
 
 from . import StudioError
 from .channels import TEMPLATES, destinations, render
-from .controller import channels, decode, mqtt_profile
+from .controller import channels, mqtt_profile
 
 
 def discovery(device, channel, relay, name, template=None, subpath="", state_topic=""):
@@ -85,11 +85,9 @@ class Broker:
             else:
                 if device not in legacy:
                     snap = self.store.snapshot(device)
-                    legacy[device] = (
-                        {c["key"]: c for c in channels(decode(snap.ram), snap.info)}
-                        if snap.ram
-                        else {}
-                    )
+                    legacy[device] = {
+                        c["key"]: c for c in channels(snap.active_config(), snap.info)
+                    }
                 settings = legacy_settings(payload, legacy[device].get(row["item"]))
             result.append(
                 {
@@ -207,7 +205,7 @@ class Broker:
             self.profiles = {}
             for device, _ in version:
                 snap = self.store.snapshot(device)
-                profile = mqtt_profile(decode(snap.ram)) if snap.ram else None
+                profile = mqtt_profile(snap.active_config())
                 if profile:
                     self.profiles[device] = profile[0]
             self.monitors = {p: self.monitors.get(p, {}) for p in self.profiles.values()}
@@ -330,7 +328,7 @@ class Broker:
                 raise StudioError("Брокер MQTT недоступен.", 503)
             if not removing and self.ha and self.ha.skip:
                 snap = self.store.snapshot(row["device"])
-                config = decode(snap.ram) if snap.ram else {}
+                config = snap.active_config()
                 if any(self.ha.conflicts(payload, config, row["item"])):
                     self.store.action(row["channel"], "manual")
                     return
@@ -409,7 +407,7 @@ class Broker:
             domain, fields = render(relay, template, subpath, state_topic)
             if self.ha:
                 await asyncio.to_thread(self.ha.refresh)
-                config = decode(self.store.snapshot(device["id"]).ram)
+                config = self.store.snapshot(device["id"]).active_config()
                 if any(self.ha.conflicts(fields, config, relay["key"])) and (
                     self.ha.skip or not allow_manual
                 ):

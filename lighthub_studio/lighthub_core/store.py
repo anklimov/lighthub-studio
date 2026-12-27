@@ -220,7 +220,7 @@ class Store:
         return [self._summary(r["id"], r["created"], r["summary"]) for r in rows]
 
     def devices(self, device=None):
-        from .controller import channel_counts, channels, decode, log_levels
+        from .controller import channel_counts, channels, log_levels
 
         rows = self.db.execute(
             """SELECT d.id, mac, name, ip, port, auth IS NOT NULL AS remembered, latest, created,
@@ -231,15 +231,15 @@ class Store:
         result = []
         for row in rows:
             snap = self.snapshot(row["id"])
-            ram = decode(snap.ram) if snap.ram else {}
+            config = snap.active_config()
             network = snap.info.get("network")
-            syslog = ram.get("syslog")
+            syslog = config.get("syslog")
             result.append(
                 dict(
                     {k: row[k] for k in ("id", "mac", "name", "ip", "port", "remembered")},
                     snapshot=self._summary(row["latest"], row["created"], row["summary"], snap),
-                    channels=channels(ram, snap.info) if snap.ram else [],
-                    types=channel_counts(ram),
+                    channels=channels(config, snap.info),
+                    types=channel_counts(config),
                     log=log_levels(snap.info),
                     syslog_port=(syslog[1] if len(syslog) > 1 and type(syslog[1]) is int else 514)
                     if isinstance(syslog, list) and syslog

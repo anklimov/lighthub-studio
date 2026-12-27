@@ -507,6 +507,7 @@ export default function Editor({
         snapshot: targetDevice.snapshot.id,
         apply: data.has('apply'),
         backup: data.has('backup'),
+        include_ram: data.has('include_ram'),
         automatic: data.has('automatic'),
         saved: data.has('saved'),
         username: data.get('username') || '',

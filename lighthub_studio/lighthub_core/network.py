@@ -1,6 +1,8 @@
 import asyncio
 import re
 import socket
+from collections import defaultdict
+from contextlib import asynccontextmanager
 from ipaddress import IPv4Address, IPv4Interface, IPv4Network
 
 import psutil
@@ -19,7 +21,10 @@ def valid_mac(value):
 
 
 class Network:
-    def __init__(self, selected=""):
+    def __init__(self, selected="", *, request_gap_ms=250):
+        self.request_gap = request_gap_ms / 1000
+        self._requests = defaultdict(asyncio.Lock)
+        self._next_request = {}
         self.local = set()
         self.interfaces = []
         for name, entries in psutil.net_if_addrs().items():
@@ -35,6 +40,21 @@ class Network:
                 if addr.ip not in SUPERVISOR and any(addr.network.subnet_of(n) for n in LAN):
                     self.interfaces.append(addr)
         self.interfaces.sort(key=lambda i: -i.network.prefixlen)
+
+    @asynccontextmanager
+    async def request(self, client, method, path, **kwargs):
+        """Give each board a quiet interval after closing the previous response."""
+        ip = client.base_url.host
+        loop = asyncio.get_running_loop()
+        async with self._requests[ip]:
+            delay = self._next_request.get(ip, 0) - loop.time()
+            if delay > 0:
+                await asyncio.sleep(delay)
+            try:
+                async with client.stream(method, path, **kwargs) as response:
+                    yield response
+            finally:
+                self._next_request[ip] = loop.time() + self.request_gap
 
     def route(self, address):
         try:

@@ -145,6 +145,15 @@ function LogLevels({ device }: { device: Device }) {
   )
 }
 
+export function IncludeRam() {
+  return (
+    <label className="check">
+      <input type="checkbox" name="include_ram" />
+      Прочитать всю RAM · рабочие значения, медленно на удалённых платах
+    </label>
+  )
+}
+
 export function OperationOptions({
   action,
   backups,
@@ -153,6 +162,7 @@ export function OperationOptions({
   backups: Record<string, boolean>
 }) {
   const [values, setValues] = useState<Record<string, boolean>>({})
+  const backup = values[action] ?? backups[action] ?? !['log', 'reboot', 'pwd', 'otapwd'].includes(action)
   const [problem, setProblem] = useState('')
   async function prefer(backup: boolean) {
     setValues((v) => ({ ...v, [action]: backup }))
@@ -172,16 +182,10 @@ export function OperationOptions({
         </label>
       )}
       <label className="check">
-        <input
-          name="backup"
-          type="checkbox"
-          checked={
-            values[action] ?? backups[action] ?? !['log', 'reboot', 'pwd', 'otapwd'].includes(action)
-          }
-          onChange={(e) => prefer(e.target.checked)}
-        />
-        Сохранить снимок
+        <input name="backup" type="checkbox" checked={backup} onChange={(e) => prefer(e.target.checked)} />
+        Сохранить снимок Flash
       </label>
+      {(backup || action === 'pwd' || action === 'readopt') && <IncludeRam />}
       {problem && <small role="alert">Настройка не сохранена: {problem}</small>}
     </div>
   )
@@ -617,7 +621,7 @@ export function Journal({ device, devices }: { device?: Device; devices: Device[
           {current.log
             ? `UDP ${current.log.udp} · ${current.log.paused ? 'пауза отправителя' : current.log.ready === 1 ? 'отправитель запущен' : current.log.ready === 0 ? 'отправитель не запущен' : 'нет статуса'}`
             : ''}{' '}
-          {current.syslog_port ? ` · порт платы ${current.syslog_port}` : ' · syslog не задан в RAM'}
+          {current.syslog_port ? ` · порт платы ${current.syslog_port}` : ' · порт syslog неизвестен'}
         </small>
       )}
       {current?.syslog_port && log && current.syslog_port !== log.port ? (
@@ -762,7 +766,7 @@ export function Template({
                 if (sensor) setSubpath('')
               }}
             >
-              <option value="">Выбрать emit из RAM · {item.emits.length}</option>
+              <option value="">Выбрать emit из конфигурации · {item.emits.length}</option>
               {item.emits.map((t) => (
                 <option key={t} value={t}>
                   {t}

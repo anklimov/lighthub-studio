@@ -45,6 +45,7 @@ import {
   actions,
   Credentials,
   Health,
+  IncludeRam,
   OperationOptions,
   Settings,
   Template,
@@ -125,7 +126,13 @@ function Versions({ device }: { device: Device }) {
             <dt>Flash</dt>
             <dd>{s.flash_size ? `${s.flash_size} Б · ${s.saved_etag || 'без ETag'}` : s.stored}</dd>
             <dt>RAM</dt>
-            <dd>{s.ram_size ? `${s.ram_size} Б · ${s.etag || 'без ETag'}` : 'не активна'}</dd>
+            <dd>
+              {s.ram_size
+                ? `${s.ram_size} Б · ${s.etag || 'без ETag'}`
+                : s.active
+                  ? `без чтения · ${s.etag || 'без ETag'}`
+                  : 'не активна'}
+            </dd>
             <dt>CRC32 Flash / RAM</dt>
             <dd>
               {s.flash_crc32 || '—'} / {s.ram_crc32 || '—'}
@@ -255,6 +262,7 @@ function Dialog({
           </button>
         </div>
         {source === 'file' && <PasteJSON />}
+        {source !== 'ram' && <IncludeRam />}
         {source === 'portal' && (
           <p>
             {ctx?.portal} · {mac(target)}
@@ -262,7 +270,10 @@ function Dialog({
         )}
         <div className="note">
           <ShieldCheck />
-          Studio прочитает Flash и RAM по HTTP и зашифрует снимок. Настройки на плате не изменятся.
+          {source === 'ram'
+            ? 'Для импорта RAM Studio прочитает всю рабочую конфигурацию.'
+            : 'По умолчанию Studio прочитает ревизии и доступную Flash.'}{' '}
+          Снимок будет зашифрован.
         </div>
       </>
     )
@@ -388,7 +399,7 @@ function Dialog({
     body = (
       <>
         <dl>
-          <dt>Studio 0.8.0</dt>
+          <dt>Studio 0.8.1</dt>
           <dd>{ctx?.dev ? 'Локальный запуск' : 'HA Ingress'}</dd>
           <dt>Интерфейс</dt>
           <dd>{ctx?.interfaces.join(', ') || 'не найден'}</dd>
@@ -690,6 +701,7 @@ function App() {
         mac,
         name: values.name,
         remember: data.has('remember'),
+        include_ram: data.has('include_ram'),
         source: values.source || null,
         text: values.text,
         expected: modal.previous?.revision,
@@ -726,6 +738,7 @@ function App() {
             action: 'otapwd',
             use_site: true,
             backup: data.has('backup'),
+            include_ram: data.has('include_ram'),
             saved: !!current.remembered,
             automatic: !current.remembered,
           })
@@ -743,6 +756,7 @@ function App() {
     } else if (modal.kind === 'readopt') {
       const result = await api<{ default: boolean; mqtt: boolean }>(`devices/${modal.device.id}/readopt`, {
         backup: data.has('backup'),
+        include_ram: data.has('include_ram'),
       })
       const device = (await refresh()).find((d) => d.id === modal.device.id)!
       message = `Доступ подтверждён · ${device.snapshot.fw}.${data.has('backup') ? ' Снимок сохранён отдельно от проекта.' : ''}`
@@ -761,6 +775,7 @@ function App() {
           action: values.action,
           use_site: data.has('use_site'),
           backup: data.has('backup'),
+          include_ram: data.has('include_ram'),
           apply: data.has('apply'),
           new_password: values.new_password,
           serial: values.serial,
@@ -966,6 +981,7 @@ function App() {
                       <small>{date(s.created)}</small>
                       <small>Flash: {s.saved_etag || '—'}</small>
                       <small>RAM: {s.etag || '—'}</small>
+                      {s.source === 'flash' && <small>Каналы из Flash · ревизии совпадают</small>}
                       {s.stored === 'invalid' && <small className="error">Ошибка загрузки Flash</small>}
                       {s.etag && s.saved_etag && s.saved_etag !== s.etag && (
                         <small className="revision-warning">Ревизии различаются</small>
@@ -977,7 +993,11 @@ function App() {
                         Опубликовать канал
                       </button>
                     ) : (
-                      <small>Нет каналов MQTT в RAM</small>
+                      <small>
+                        {s.active && !s.ram_size && !s.source
+                          ? 'Для каналов нужен снимок RAM: «Свойства и снимок»'
+                          : 'Нет каналов MQTT'}
+                      </small>
                     )}
                   </div>
                   <div className="channel-summary">

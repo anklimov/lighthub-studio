@@ -6,7 +6,7 @@ import httpx
 import pytest
 from cryptography.exceptions import InvalidTag
 from lighthub_core import StudioError
-from lighthub_core.controller import Snapshot, capture
+from lighthub_core.controller import ControllerAccess, Snapshot, capture, channels
 from lighthub_core.network import Network
 from lighthub_core.store import Store
 from studio.api import create_app
@@ -61,6 +61,54 @@ def test_relay_filter():
     assert not Snapshot(dict(INFO, build={"protected": [22]}), FLASH, RAM).summary()["relays"]
     with pytest.raises(StudioError):
         Snapshot(INFO, b'{"items":{},"items":{}}', RAM).summary()
+
+
+def test_flash_is_only_a_structural_source_for_the_active_revision():
+    snap = Snapshot(INFO, FLASH, None)
+    assert snap.source == "flash" and snap.active_config() == json.loads(FLASH)
+    assert snap.summary()["ram_crc32"] is None and snap.summary()["different"] is None
+    for changed in (
+        {"active": 0},
+        {"etag": "other"},
+        {"etag": "", "saved_etag": ""},
+        {"stored": "invalid"},
+    ):
+        unknown = Snapshot(dict(INFO, **changed), FLASH, None)
+        assert unknown.source is None and not unknown.active_config()
+        assert unknown.summary()["items"] == 0 and not unknown.summary()["relays"]
+    assert Snapshot(dict(INFO, etag="other"), FLASH, RAM).active_config() == json.loads(RAM)
+
+
+def test_request_gap_and_single_item_verification(monkeypatch):
+    seen = []
+    delays = []
+
+    def board(request):
+        path = request.url.path
+        seen.append(path)
+        if path == "/":
+            return httpx.Response(301, headers={"Location": f"/?mac={MAC}"})
+        data = {"/api/v1/info": json.dumps(INFO).encode(), "/ram/desk": b"[6,22,123,1]"}
+        return httpx.Response(200, stream=httpx.ByteStream(data[path]))
+
+    async def pause(n):
+        delays.append(n)
+
+    async def scenario():
+        net = Network(request_gap_ms=500)
+        config = json.loads(FLASH)
+        relay = channels(config, INFO)[0]
+        access = ControllerAccess(net, {"ip": IP, "port": 80, "mac": MAC}, {})
+        await access.read(info_only=True)
+        await access.read(verify_channel=(config, relay))
+        assert seen == ["/", "/api/v1/info", "/", "/api/v1/info", "/ram/desk", "/api/v1/info"]
+        assert len(delays) == 5 and all(0.35 < n <= 0.5 for n in delays)
+        with pytest.raises(StudioError, match="Параметры канала"):
+            await access.read(verify_channel=(config, dict(relay, pin=23)))
+
+    monkeypatch.setattr(httpx, "AsyncHTTPTransport", lambda **kw: httpx.MockTransport(board))
+    monkeypatch.setattr(asyncio, "sleep", pause)
+    asyncio.run(scenario())
 
 
 def test_local_segments():
@@ -139,7 +187,7 @@ def test_ingress_and_import(tmp_path, monkeypatch):
     monkeypatch.setattr(httpx, "AsyncHTTPTransport", lambda **kwargs: httpx.MockTransport(board))
 
     async def scenario():
-        app = create_app(tmp_path, {})
+        app = create_app(tmp_path, {"http_gap_ms": 0})
 
         def ingress(ip):
             return httpx.AsyncClient(
@@ -172,16 +220,23 @@ def test_ingress_and_import(tmp_path, monkeypatch):
                     "/",
                     "/api/v1/info",
                     "/config.json",
-                    "/ram/",
                     "/api/v1/info",
                 ]
                 result = await client.get("devices")
                 assert "private" not in result.text and "opaque" not in result.text
                 device = result.json()[0]
                 assert device["remembered"] and device["snapshot"]["items"] == 2
+                assert (
+                    device["snapshot"]["ram_size"] == 0 and device["channels"][0]["key"] == "desk"
+                )
                 assert (await client.get(f"devices/{device['id']}/snapshots")).json() == [
                     device["snapshot"]
                 ]
+                calls.clear()
+                response = await client.post(path, json=dict(form, source="ram"))
+                assert response.status_code == 200 and calls.count("/ram/") == 1
+                project = await client.get("projects/" + response.json()["project"])
+                assert json.loads(project.json()["text"])["items"]["unknown"] == [99, 2]
                 await client.delete(f"devices/{device['id']}/access/http")
                 assert not (await client.get("devices")).json()[0]["remembered"]
         calls.clear()

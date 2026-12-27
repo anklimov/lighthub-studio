@@ -102,7 +102,7 @@ def push_revision(raw):
 async def send(network, row, auth, path, body=b""):
     async with (
         connection(network, row["ip"], row["port"], row["mac"]) as (client, _),
-        client.stream("POST", path, auth=auth, content=body, timeout=100) as response,
+        network.request(client, "POST", path, auth=auth, content=body, timeout=100) as response,
     ):
         if response.status_code == 401:
             raise LoginRejected(f"{path}: контроллер отклонил доступ.", 403)
@@ -120,7 +120,13 @@ async def maintain(store, projects, access, ha, request, image=None):
         raise StudioError("Обновите карточку контроллера.", 409)
     last = store.snapshot(device)
     original = access.auth
-    before = await access.read(attempts=3)
+    # A missing-item confirmation may resubmit the operation. Defer a costly
+    # backup until project validation has passed, including on the first attempt.
+    deferred = request.backup and request.include_ram and action in ("push", "deploy")
+    metadata_only = deferred or (not request.backup and action != "pwd")
+    before = await access.read(
+        attempts=3, info_only=metadata_only, include_ram=not metadata_only and request.include_ram
+    )
     if any(last.info.get(k) != before.info.get(k) for k in ("fw", "etag", "saved_etag")) and not (
         access.default and original != access.auth and action in ("deploy", "push", "otapwd")
     ):
@@ -168,7 +174,7 @@ async def maintain(store, projects, access, ha, request, image=None):
                 raise StudioError("Адрес: host[:port][/base], до 31 знака.")
             data = request.server.encode()
     elif action == "load":
-        if not before.flash:
+        if info["stored"] != "present":
             raise StudioError("Нет сохранённого файла.")
         tag = info.get("saved_etag")
     elif action == "firmware":
@@ -253,6 +259,10 @@ async def maintain(store, projects, access, ha, request, image=None):
             await send(access.network, row, access.auth, path, body)
 
     if request.backup:
+        if deferred:
+            before = await access.read(attempts=3, include_ram=request.include_ram)
+            if before.info != info:
+                raise ReadingChanged("Состояние изменилось перед записью. Обновите карточку.", 409)
         update(before, True)
     if action == "otapwd":
         # ArduinoOTA caches Basic Auth at startup. Keep both until login succeeds.
@@ -283,8 +293,10 @@ async def maintain(store, projects, access, ha, request, image=None):
             )
         legacy = after.info["log"].get("legacy")
         if not legacy:
-            before.info = after.info
-            update(before)
+            # A log-only request did not replace either document.
+            current = before if request.backup else last
+            current.info = after.info
+            update(current)
         levels = f"Serial: {actual['serial']} · UDP: {actual['udp']}."
         if (actual["serial"], actual["udp"]) != (request.serial, request.udp):
             raise StudioError("Плата вернула другие уровни. " + levels, 409)
@@ -321,6 +333,30 @@ async def maintain(store, projects, access, ha, request, image=None):
                 exc.status,
             ) from None
     restart = action in ("otapwd", "reboot", "firmware")
+    known = written if action in ("push", "deploy", "restore") else before
+
+    async def finish(after):
+        # Poll only /info. Reuse the just verified Flash for load;
+        # after a pull or reboot read the final file once, not on every poll.
+        if after.info["stored"] == "present":
+            saved = after.info.get("saved_etag")
+            if (
+                not restart
+                and action != "get"
+                and known.flash
+                and saved
+                and saved == known.info.get("saved_etag")
+            ):
+                after.flash = known.flash
+            else:
+                current = await access.read(attempts=3)
+                if current.info != after.info:
+                    raise ReadingChanged(
+                        "Состояние изменилось после проверки. Обновите карточку.", 409
+                    )
+                after = current
+        update(after)
+
     # Due may temporarily stop serving the MAC redirect after load.
     # Retry only verification reads; never repeat the write or load.
     deadline = asyncio.get_running_loop().time() + 48
@@ -329,7 +365,7 @@ async def maintain(store, projects, access, ha, request, image=None):
         if asyncio.get_running_loop().time() >= deadline:
             break
         try:
-            after = await access.read()
+            after = await access.read(info_only=True)
         except StudioError as exc:
             if not isinstance(exc, ReadingChanged) and exc.status not in (502, 403):
                 raise
@@ -355,10 +391,10 @@ async def maintain(store, projects, access, ha, request, image=None):
                     await asyncio.sleep(2)
                     continue
                 store.set_credentials(device, access.auth)
-                update(after)
+                await finish(after)
                 return "Новый HTTP-пароль проверен и сохранён."
             if restart:
-                update(after)
+                await finish(after)
                 if action == "firmware":
                     store.set_credentials(device, access.auth if row["auth"] else None)
                 return f"Плата отвечает. Версия: {v['fw']}." + (
@@ -371,7 +407,7 @@ async def maintain(store, projects, access, ha, request, image=None):
                 and (not tag or v.get("etag") == tag)
                 and (action != "get" or v.get("etag") != info.get("etag") or i >= 3)
             ):
-                update(after)
+                await finish(after)
                 if action in ("push", "deploy", "restore"):
                     return f"Flash: записано и проверено {len(data)} Б. Применено в RAM · {tag}."
                 if action == "get" and v.get("etag") == info.get("etag"):

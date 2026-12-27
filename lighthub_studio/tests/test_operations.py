@@ -209,6 +209,7 @@ def test_manage_controller_via_ingress(tmp_path, monkeypatch):
         "get": 1,
     }
     writes = []
+    reads = []
     flash = RAW
     current = "factory-test"
     pending = None
@@ -232,6 +233,7 @@ def test_manage_controller_via_ingress(tmp_path, monkeypatch):
         if request.headers["authorization"] != "Basic " + token:
             return httpx.Response(401)
         if request.method == "GET":
+            reads.append(path)
             if path == "/config.bin":
                 assert "log" not in info
                 return httpx.Response(
@@ -346,7 +348,10 @@ def test_manage_controller_via_ingress(tmp_path, monkeypatch):
             assert (
                 await client.put("projects/" + pid, json=dict(p, approve=True))
             ).status_code == 200
+            assert "/ram/" not in reads
+            reads.clear()
             assert (await operate("push", project=pid, revision=2)).status_code == 200
+            assert reads.count("/config.json") == 2 and "/ram/" not in reads
             assert flash == RAW.replace(b"22]", b"23]") and writes[-1][0] == "/command/load"
             assert (await operate("restore", origin=origin)).status_code == 200 and flash == RAW
             assert (await operate("pwd")).status_code == 200 and writes[-1] == (
@@ -392,7 +397,10 @@ def test_manage_controller_via_ingress(tmp_path, monkeypatch):
             info.update(fw="usb", etag="factory", saved_etag="factory")
             count = len(writes)
             history = (await client.get(path + "/snapshots")).json()
+            assert "/ram/" not in reads
+            reads.clear()
             result = await operate("deploy", project=pid, revision=3, apply=False, backup=False)
+            assert reads.count("/config.json") == 1 and "/ram/" not in reads
             assert result.json()["default"] and "заводским" in result.json()["message"]
             assert writes[count:] == [("/config.json", flash)]
             assert info["etag"] == "factory" and info["saved_etag"] == push_revision(flash)
@@ -404,7 +412,9 @@ def test_manage_controller_via_ingress(tmp_path, monkeypatch):
             assert current == "site-private"
             assert (await client.post(path + "/check")).json()["health"]["site"]
             reset_on_post = True
+            reads.clear()
             result = await operate("log", serial=7, udp=0, backup=False)
+            assert set(reads) == {"/api/v1/info"}
             assert result.json()["default"] and writes[-1][0] == "/command/log"
             assert len((await client.get(path + "/snapshots")).json()) == len(history) + 1
             assert (await client.get("context")).json()["backups"] == {
@@ -435,16 +445,25 @@ def test_manage_controller_via_ingress(tmp_path, monkeypatch):
             assert (await client.put("projects/" + pid, json=problem)).status_code == 200
             count = len(writes)
             for action in ("deploy", "push"):
-                warning = await operate(action, project=pid, revision=4)
+                warning = await operate(
+                    action, project=pid, revision=4, backup=True, include_ram=True
+                )
                 assert warning.status_code == 428 and warning.json()["missing"] == ["bad"]
                 assert (
                     await operate(action, project=pid, revision=4, confirmed=["other"])
                 ).status_code == 428
-            assert len(writes) == count
+            assert len(writes) == count and "/ram/" not in reads
             assert (
-                await operate("deploy", project=pid, revision=4, confirmed=["bad"])
+                await operate(
+                    "deploy",
+                    project=pid,
+                    revision=4,
+                    confirmed=["bad"],
+                    backup=True,
+                    include_ram=True,
+                )
             ).status_code == 200
-            assert b'"item":"bad"' in flash
+            assert reads.count("/ram/") == 1 and b'"item":"bad"' in flash
             fail_parse = True
             count = len(writes)
             failed = await operate("load")

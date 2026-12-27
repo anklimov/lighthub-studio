@@ -2,7 +2,7 @@
 
 [![Добавить репозиторий в Home Assistant](https://my.home-assistant.io/badges/supervisor_add_addon_repository.svg)](https://my.home-assistant.io/redirect/supervisor_add_addon_repository/?repository_url=https%3A%2F%2Fgithub.com%2Fanklimov%2Flighthub-studio)
 
-**[HA App 0.8.0 · установка и запуск](lighthub_studio/README.md)** · [Редактор, управление и MQTT](lighthub_studio/DOCS.md) · [Программа стенда](docs/controller.md)
+**[HA App 0.8.1 · установка и запуск](lighthub_studio/README.md)** · [Редактор, управление и MQTT](lighthub_studio/DOCS.md) · [Программа стенда](docs/controller.md)
 
 Studio обнаруживает LightHub, сохраняет снимки и версии проектов, редактирует конфигурацию на схеме и в JSON. В 0.8 доступны мониторинг по MQTT, несколько сущностей HA для одного канала, адреса CAN и редактирование `emit` на схеме. Есть запись и восстановление Flash, проверка доступа, перенос проектов через `.lhbak` и [архив UDP и MQTT](lighthub_studio/DOCS.md#журнал-контроллеров). Ниже — целевая концепция LH OVC 5.0 на основе ТЗ 4.0.
 
