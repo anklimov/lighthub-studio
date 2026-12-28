@@ -279,6 +279,45 @@
   display: block;
   color: #945407;
 }
+.item-flags {
+  display: block;
+  margin: 0 8px 5px;
+  border-radius: 6px;
+  color: #854407;
+  background: #fff3d4;
+  padding: 3px 8px;
+  font-size: 11px;
+  font-weight: 650;
+  text-align: center;
+}
+.driver-help {
+  overflow-wrap: anywhere;
+  background: #f4f7fb;
+  padding: 9px;
+  border-radius: 8px;
+  margin: 8px 0;
+}
+.driver-help code {
+  display: block;
+  color: #214774;
+  margin-bottom: 4px;
+}
+.driver-help small {
+  display: block;
+}
+.workspace aside .can-note {
+  color: #214774;
+  background: #edf5ff;
+  padding: 8px;
+  border-radius: 8px;
+  overflow-wrap: anywhere;
+}
+.palette .can-controller {
+  margin: 0;
+  color: #1254ab;
+  max-width: 240px;
+  background: #edf5ff;
+}
 .workspace aside .pin-choice {
   margin-top: 5px;
   width: 100%;

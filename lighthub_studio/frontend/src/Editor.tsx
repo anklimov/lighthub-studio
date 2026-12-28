@@ -34,6 +34,17 @@ import {
   at,
   drivers,
   driver,
+  applyDefaults,
+  initialCommands,
+  itemPins,
+  pinCount,
+  lockModes,
+  contactRole,
+  canControllers,
+  controllerGraph,
+  controllerData,
+  parseProject,
+  type ContactMode,
   inputTypes,
   virtualInput,
   raw,
@@ -67,11 +78,12 @@ const commands = ['TOGGLE', 'ON', 'OFF', 'HALT']
 const modes = { graph: 'Схема', split: 'Вместе', json: 'JSON' }
 type Mode = keyof typeof modes
 type Panel = 'input' | 'relay' | 'versions' | 'inspect' | 'board'
-const stateOf = ({ text, layout, annotations, board, base }: Project): DocumentState => ({
+const stateOf = ({ text, layout, annotations, board, can_boards, base }: Project): DocumentState => ({
   text,
   layout,
   annotations,
   board,
+  can_boards,
   base,
 })
 const examples = [
@@ -93,12 +105,38 @@ const examples = [
   '{"baud":9600}',
   '[22,60]',
   '30',
-  '{}',
+  '{"":{"boost":230},"zone":{"set":22,"V":60,"pid":[2,1,0,5]}}',
   '{"serial":"8N1","baud":19200}',
-  '0',
-  '[[13,14,15,120,15,50,5,25],{}]',
-  '[1,9600,"8N1",2,""]',
-  '{}',
+  '[1,60]',
+  '[[22,23,54,120,15,50,5,25],{"zone":{"pin":24,"N":1}}]',
+  '[1,9600,"8N1",2,"XXXXXX",10000]',
+  '{"":{"vIn":22,"rPump":23,"wMin":42},"zone":{"pin":24}}',
+]
+const driverHints = [
+  'Стартовый адрес DMX. Число — диммер, массив адресов из 3 / 4 / 5 элементов — RGB / RGBW / RGBWW в указанном порядке.',
+  'Стартовый адрес красного. Далее идут зелёный, синий и белый (4 адреса). Для раздельных адресов: [R,G,B,W].',
+  'Стартовый адрес RGB (3 адреса подряд) или массив [R,G,B].',
+  'Один PWM-пин либо массив пинов в порядке цветов: [R,G,B], [R,G,B,W] или [R,G,B,W1,W2].',
+  '[Адрес Modbus, регистр, маска, максимум, тип регистра]. Последний элемент необязателен.',
+  '[Пин выхода, предел перегрева в °C]. В новых сборках предел задаётся прошивкой. Рабочая уставка задаётся ниже.',
+  'Номер пина реле. Отрицательный номер инвертирует выход. Для защищённого реле действуют ограничения прошивки.',
+  'Имена участников в порядке выполнения команды. Допускаются вложенные группы.',
+  'Имя связанного канала привода Vacom в двойных кавычках.',
+  '[Адрес устройства Modbus, имя связанного канала].',
+  'Номер последовательного порта Haier (UART 0–3, 9600 бод).',
+  '[Пин данных, число светодиодов, тип ленты]. Тип необязателен.',
+  '[Пин открытия, пин закрытия, пин обратной связи, показания открыто и закрыто, лимит хода в мс].',
+  '[[Kp, Ki, Kd, шаг в с, таймаут в с, аварийное значение, минимум, максимум], действие выхода, действие каскада]. Отрицательный Kp меняет направление. Уставка задаётся ниже.',
+  '[Адрес Modbus, имя шаблона, параметры подстановки]. Шаблон должен существовать в разделе modbus.',
+  'serial — порт, baud — скорость, ip и port — адрес и порт UDP, bond — связанный порт, log — журнал.',
+  '[Пин реле, период цикла в секундах]. Без периода — 5 с. Уставка задаёт долю включения.',
+  'Стартовый адрес RGBWW или массив из пяти адресов: красный, зелёный, синий, тёплый и холодный белый.',
+  'Ключ "" — общая установка, boost — порог усиления. В каждой зоне set — уставка, V — расход воздуха, pid — [Kp, Ki, Kd, шаг в с].',
+  'Параметры лифта: serial — формат кадра, baud — скорость, log — журнал. Нужен модуль ELEVATOR.',
+  '[Прибавка за импульс, период автоматического прибавления в секундах]. При 0 автосуммирование отключено.',
+  '[[Насос, промывка, датчик давления, лимит работы в с, простой в с, производительность, минимум, старт, вход запрета], зоны, действие насоса, действие аварии]. В зоне pin — клапан, N — число форсунок.',
+  '[Адрес счётчика, скорость, формат кадра, уровень доступа, пароль из 6 символов или 6 байтов, период опроса в мс]. Замените XXXXXX.',
+  'В ключе "" — vIn (впуск), rPump и rDren (насосы), wMin/wMax (уровни), fbPump/fbDren (обратная связь), wCtr (счётчик). В каждой зоне pin — клапан, set — уставка.',
 ]
 type PinOption = { pin: number; label: string; unavailable: boolean }
 const PinOptions = createContext<PinOption[]>([])
@@ -240,8 +278,24 @@ function DriverArgument({ type, initial }: { type: number; initial?: string }) {
     </>
   )
 }
-function DriverFields({ initial = 6, argument }: { initial?: number; argument?: string }) {
+function DriverFields({
+  initial = 6,
+  argument,
+  preset = '',
+  word,
+  can = false,
+  header,
+}: {
+  initial?: number
+  argument?: string
+  preset?: string
+  word?: unknown
+  can?: boolean
+  header?: unknown
+}) {
   const [type, setType] = useState(initial)
+  const numeric = typeof word === 'number' && Number.isSafeInteger(word) && word >= 0
+  const command = numeric ? word & 255 : null
   return (
     <>
       <label>
@@ -256,7 +310,72 @@ function DriverFields({ initial = 6, argument }: { initial?: number; argument?: 
         </select>
       </label>
       <DriverArgument key={type} type={type} initial={initial === type ? argument : undefined} />
-      <small>Пример: {examples[type] || 'см. описание драйвера'}</small>
+      {examples[type] && (
+        <div className="driver-help">
+          <small>Пример аргумента:</small>
+          <code>{examples[type]}</code>
+          <small>{driverHints[type]}</small>
+        </div>
+      )}
+      {(can || Array.isArray(header)) &&
+        (!Array.isArray(header) || (header.length === 2 && Number.isInteger(header[1]))) && (
+          <label>
+            CAN · ItemID
+            <input
+              type="number"
+              min={0}
+              max={1023}
+              name="canItem"
+              defaultValue={Array.isArray(header) ? header[1] : ''}
+              placeholder="Необязательно"
+            />
+          </label>
+        )}
+      <details open={!!preset || word != null}>
+        <summary>Начальное состояние</summary>
+        <label>
+          Значение по умолчанию · JSON
+          <textarea rows={1} name="preset" defaultValue={preset} placeholder="Число или массив" />
+        </label>
+        {word == null || numeric ? (
+          <>
+            <label>
+              Команда по умолчанию
+              <select name="initialCommand" defaultValue={command ?? ''}>
+                <option value="">Не задана · OFF</option>
+                {command != null && !initialCommands[command] && (
+                  <option value={command}>Код {command}</option>
+                )}
+                {initialCommands.map(
+                  (label, i) =>
+                    label && (
+                      <option key={i} value={i}>
+                        {label} · {i}
+                      </option>
+                    ),
+                )}
+              </select>
+            </label>
+            <label>
+              Блокировка
+              <select name="lock" defaultValue={numeric ? (word >> 9) & 3 : 0}>
+                {lockModes.map((label, i) => (
+                  <option key={i} value={i}>
+                    {label}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label className="check">
+              <input type="checkbox" name="disabledFlag" defaultChecked={numeric && !!(word & 256)} />
+              DISABLE · запретить канал
+            </label>
+          </>
+        ) : (
+          <small>Нестандартное поле команды. Измените его в JSON.</small>
+        )}
+        <small>Сохранённое состояние MQTT может заменить начальные значения при запуске.</small>
+      </details>
     </>
   )
 }
@@ -315,6 +434,7 @@ function encoder(data: FormData, pin: number) {
   return [pin, ...pair]
 }
 const same = (a: DocumentState, b: DocumentState) =>
+  JSON.stringify(a.can_boards) === JSON.stringify(b.can_boards) &&
   a.text === b.text &&
   a.board === b.board &&
   JSON.stringify(a.layout) === JSON.stringify(b.layout) &&
@@ -350,6 +470,8 @@ export default function Editor({
   const [index, setIndex] = useState(0)
   const [mode, setMode] = useState<Mode>('graph')
   const [panel, setPanel] = useState<Panel>('inspect')
+  const [controller, setController] = useState('')
+  const [contactMode, setContactMode] = useState<ContactMode>('auto')
   const [selected, setSelected] = useState<string>()
   const [focus, setFocus] = useState<{ id: string }>()
   const [busy, setBusy] = useState(false)
@@ -383,29 +505,69 @@ export default function Editor({
   const [selection, setSelection] = useState<{ anchor: number; head: number }>()
   const editor = useRef<ReactCodeMirrorRef>(null)
   const current = history[index]
-  const { text, layout, annotations, board: profile } = current
-  const dirty = !same(current, stateOf(project))
-  const board = useMemo(() => boardOf(boards, profile), [boards, profile])
-  const parsed = useMemo(() => {
+  const root = useMemo(() => {
     try {
-      return { graph: projectGraph(text, board, project.hardware, annotations), problem: '' }
+      const doc = parseProject(current.text)
+      const addr = at(doc, ['can', 'addr'])
+      const choices = [
+        { key: '', label: `Мастер · CAN ${Number.isInteger(addr) ? addr : '—'}` },
+        ...canControllers(doc),
+      ]
+      const controllers = choices.map(({ key, label }) => {
+        const profile = key ? (current.can_boards[key] ?? null) : current.board
+        const board = boardOf(boards, profile)
+        const hw: Project['hardware'] = key ? {} : project.hardware
+        const notes = controllerData(current.annotations, key)
+        const data = key ? at(doc, ['can', 'conf', key]) : doc
+        const graph = controllerGraph(data, board, hw, notes.local)
+        return { key, label, profile, board, hw, notes, graph }
+      })
+      return { controllers, problem: '' }
     } catch (e) {
-      return { graph: null, problem: (e as Error).message }
+      return { controllers: [], problem: (e as Error).message }
     }
-  }, [text, board, project.hardware, annotations])
+  }, [current.text, current.can_boards, current.board, current.annotations, boards, project.hardware])
+  const active = controller ? root.controllers.find((c) => c.key === controller) : undefined
+  const view = active ?? root.controllers[0]
+  const key = active?.key ?? ''
+  const scope: Path = key ? ['can', 'conf', key] : []
+  const positions = useMemo(() => controllerData(current.layout, key), [current.layout, key])
+  const notes = view?.notes ?? controllerData(current.annotations, key)
+  const layout = positions.local,
+    annotations = notes.local
+  const { profile, hw, board } = view ?? { profile: null, hw: project.hardware, board: undefined }
+  const dirty = !same(current, stateOf(project))
+  const parsed = { graph: view?.graph, problem: root.problem }
+  const text = useMemo(
+    () => (key ? raw(current.text, ['can', 'conf', key]) : current.text),
+    [current.text, key],
+  )
   const lastGood = useRef(parsed.graph)
   useEffect(() => {
     if (parsed.graph) lastGood.current = parsed.graph
-  }, [parsed])
+  }, [parsed.graph])
   const graph = parsed.graph || lastGood.current
   const locked = busy || !parsed.graph
   const code = mode !== 'graph'
   const vertex = graph?.vertices.find((v) => v.id === selected)
   const wire = graph?.wires.find((w) => w.id === selected)
-  const hw = project.hardware
   const supported = Object.entries(boards.profiles).filter(([, p]) => !hw.mpu || p.mpu.includes(hw.mpu))
 
   function change(part: Partial<DocumentState>) {
+    const update = { ...part }
+    if (key && part.text !== undefined) update.text = replaceRaw(current.text, scope, part.text)
+    if (part.annotations) update.annotations = notes.merge(part.annotations)
+    if (part.layout) update.layout = positions.merge(part.layout)
+    if (key && part.board !== undefined) {
+      delete update.board
+      const templates = { ...current.can_boards }
+      if (part.board) templates[key] = part.board
+      else delete templates[key]
+      update.can_boards = templates
+    }
+    changeFull(update)
+  }
+  function changeFull(part: Partial<DocumentState>) {
     if (busy) return
     const newState = { ...current, ...part }
     if (same(current, newState)) return
@@ -415,6 +577,18 @@ export default function Editor({
     setError('')
     setMessage('')
   }
+  function switchController(next: string) {
+    setController(next)
+    setSelected(undefined)
+    setFocus(undefined)
+    setPanel('inspect')
+    setContactMode('auto')
+    setError('')
+    setSelection(next ? range(current.text, ['can', 'conf', next]) : { anchor: 0, head: 0 })
+  }
+  useEffect(() => {
+    if (controller && !root.problem && !active) switchController('')
+  }, [controller, root, active])
   function undo(delta: number) {
     setIndex((i) => Math.min(history.length - 1, Math.max(0, i + delta)))
     setMessage('')
@@ -442,7 +616,7 @@ export default function Editor({
   function show(path: Path) {
     if (locked) return
     if (!code) setMode(window.innerWidth < 900 ? 'json' : 'split')
-    setSelection(range(text, path))
+    setSelection(range(current.text, [...scope, ...path]))
   }
   function choose(id?: string, center = false) {
     setSelected(id)
@@ -549,7 +723,8 @@ export default function Editor({
     try {
       setBusy(true)
       const prev = await api<Project>(`projects/${project.id}?revision=${revision}`)
-      change(stateOf(prev))
+      changeFull(stateOf(prev))
+      switchController('')
       choose()
       setMessage(`Версия ${revision} открыта в черновике`)
     } catch (e) {
@@ -631,7 +806,8 @@ export default function Editor({
       setError(`MPU ${pin} занят`)
       return
     }
-    const output = type.startsWith('power') || type === 'io_pwm'
+    const role = contactRole(type, contactMode)
+    const output = role !== 'input'
     const key = name.replace(/[^a-zA-Z0-9_]/g, '_')
     const array = Array.isArray(graph!.doc.in)
     if (
@@ -645,7 +821,7 @@ export default function Editor({
     const id = output ? `item:${key}` : `in:${pin}:0`
     try {
       const updated = output
-        ? patch(text, ['items', key], [type.includes('pwm') ? 3 : 6, pin])
+        ? patch(text, ['items', key], [role === 'pwm' ? 3 : 6, pin])
         : patch(text, ['in', array ? (graph!.doc.in as unknown[]).length : String(pin)], {
             ...(array ? { '#': pin } : {}),
             T: type === 'analog' ? 66 : type.startsWith('opto') ? 2 : 0,
@@ -654,6 +830,7 @@ export default function Editor({
       change({ text: updated, layout: point ? { ...layout, [id]: point } : layout })
       if (mode === 'json') setMode('graph')
       setSelected(id)
+      setPanel('inspect')
       if (!point) setFocus({ id })
     } catch (e) {
       setError((e as Error).message)
@@ -662,7 +839,7 @@ export default function Editor({
   const numbers =
     board?.evidence === 'published'
       ? board.pins.flatMap(([, pin, type]) => (pin != null && !['ref', 'bus'].includes(type) ? [pin] : []))
-      : Array.from({ length: hw.mpu === 'due' ? 78 : hw.mpu === 'mega2560' ? 69 : 255 }, (_, i) => i + 1)
+      : Array.from({ length: pinCount(hw.mpu) - 1 }, (_, i) => i + 1)
   const pins = [...new Set(numbers)].map((pin) => {
     const owner = graph.occupied.get(pin)
     const reserved = board?.reserved.includes(pin) || hw.cs === pin
@@ -675,6 +852,20 @@ export default function Editor({
       .join(' · ')
     return { pin, label, unavailable: reserved || (!!owner && (panel !== 'inspect' || owner !== vertex)) }
   })
+  function checkPins(numbers: number[], previous?: typeof vertex) {
+    const used = new Set<number>()
+    for (const n of numbers) {
+      const pin = Math.abs(n)
+      const owner = graph!.occupied.get(pin)
+      if (
+        !previous?.pins?.some((p) => Math.abs(p) === pin) &&
+        (owner || board?.reserved.includes(pin) || hw.cs === pin)
+      )
+        throw Error(`MPU ${pin}: ${owner ? 'занят · ' + heading(owner) : 'зарезервирован'}`)
+      if (used.has(pin)) throw Error(`MPU ${pin} назначен дважды`)
+      used.add(pin)
+    }
+  }
   function add(e: FormEvent<HTMLFormElement>) {
     e.preventDefault()
     const data = new FormData(e.currentTarget)
@@ -729,9 +920,9 @@ export default function Editor({
       let updated = patch(text, path, value)
       if (!input) {
         const arg = String(data.get('arg'))
-        JSON.parse(arg)
-        updated = replaceRaw(updated, [...path, 1], arg)
-      }
+        checkPins(itemPins(Number(data.get('driver')), JSON.parse(arg), hw.mpu))
+        updated = applyDefaults(replaceRaw(updated, [...path, 1], arg), path, data)
+      } else if (data.has('a')) checkPins(encoder(data, pin))
       const v = projectGraph(updated).vertices.find((v) => v.path[0] === path[0] && v.path[1] === path[1])
       if (!v) throw Error('Не удалось создать узел')
       if (mode === 'json') setMode('graph')
@@ -951,6 +1142,22 @@ export default function Editor({
         </div>
       </div>
       <div className="palette">
+        {root.controllers.length > 1 && (
+          <select
+            className="can-controller"
+            aria-label="Контроллер CAN"
+            value={key}
+            disabled={busy}
+            onChange={(e) => switchController(e.target.value)}
+          >
+            {root.controllers.map((c) => (
+              <option key={c.key} value={c.key}>
+                {c.graph.issues.length ? '⚠ ' : ''}
+                {c.label}
+              </option>
+            ))}
+          </select>
+        )}
         <button disabled={locked} onClick={() => setPanel('input')}>
           <MousePointerClick />
           Вход +
@@ -983,7 +1190,12 @@ export default function Editor({
           <button
             disabled={locked}
             onClick={() =>
-              operate(() => applyEdits(text, format(text, undefined, { insertSpaces: true, tabSize: 2 })))
+              changeFull({
+                text: applyEdits(
+                  current.text,
+                  format(current.text, undefined, { insertSpaces: true, tabSize: 2 }),
+                ),
+              })
             }
           >
             Формат JSON
@@ -994,6 +1206,7 @@ export default function Editor({
         <div className={'edit-area ' + mode}>
           {mode !== 'json' && (
             <Canvas
+              key={key}
               graph={graph}
               board={board}
               layout={layout}
@@ -1010,17 +1223,22 @@ export default function Editor({
             <CodeMirror
               className="logic-code"
               ref={editor}
-              value={text}
+              value={current.text}
               height="100%"
               extensions={extensions}
               basicSetup={{ history: false, historyKeymap: false }}
               editable={!busy}
-              onChange={(s) => change({ text: s })}
+              onChange={(s) => changeFull({ text: s })}
             />
           )}
         </div>
         <aside>
-          <Inspector pins={pins} disabled={locked && panel !== 'versions'}>
+          {active && (
+            <p className="can-note">
+              {active.label} · Схема подчинённой платы. JSON, версии и отправка — для всего мастера.
+            </p>
+          )}
+          <Inspector key={key} pins={pins} disabled={locked && panel !== 'versions'}>
             {panel === 'input' || panel === 'relay' ? (
               <>
                 <form key={panel} onSubmit={add}>
@@ -1037,7 +1255,7 @@ export default function Editor({
                           placeholder="door"
                         />
                       </label>
-                      <DriverFields />
+                      <DriverFields can={isObject(graph.doc.can)} />
                     </>
                   )}
                   {panel === 'input' && (
@@ -1081,10 +1299,21 @@ export default function Editor({
                 </label>
                 {board?.note && <p className="warn">{board.note} Только предпросмотр.</p>}
                 {board?.evidence === 'published' && (
-                  <p>
-                    Перетащите свободный контакт на схему или нажмите на него. Занятые контакты откроют
-                    узел.
-                  </p>
+                  <>
+                    <p>Перетащите контакт на схему или нажмите на него. Занятые контакты откроют узел.</p>
+                    <label>
+                      Универсальные контакты
+                      <select
+                        value={contactMode}
+                        onChange={(e) => setContactMode(e.target.value as ContactMode)}
+                      >
+                        <option value="auto">По назначению платы</option>
+                        <option value="input">Вход</option>
+                        <option value="relay">Выход · реле</option>
+                        <option value="pwm">Выход · PWM или реле</option>
+                      </select>
+                    </label>
+                  </>
                 )}
                 {board?.pins.map(([name, pin, type, x, contact, returns, alias], index) => {
                   const v = pin != null ? graph.occupied.get(pin) : undefined
@@ -1115,6 +1344,10 @@ export default function Editor({
                         {alias && ` / ${alias}`}
                       </strong>
                       <small>
+                        {available &&
+                          { relay: '→ Реле · ', pwm: '→ PWM · ', input: '→ Вход · ' }[
+                            contactRole(type, contactMode)
+                          ]}
                         {boards.types[type]}
                         {returns.length ? ` · пара ${returns.join(', ')}` : ''}
                         {pin != null && hw.protected?.includes(pin) && ' · требуется подпись'}
@@ -1276,11 +1509,13 @@ export default function Editor({
                         let updated = patch(text, [...vertex.path, 'T'], Number(data.get('type')))
                         if (data.has('a')) {
                           const pins = encoder(data, vertex.pin!)
+                          checkPins(pins, vertex)
                           if (Array.isArray(spec['#'])) {
                             for (const i of [1, 2])
                               updated = patch(updated, [...vertex.path, '#', i], pins[i])
                           } else updated = patch(updated, [...vertex.path, '#'], pins)
-                        }
+                        } else if (vertex.pin != null && !virtualInput(Number(data.get('type'))))
+                          checkPins([vertex.pin], vertex)
                         if (emit || typeof spec.emit === 'string')
                           updated = patch(updated, [...vertex.path, 'emit'], emit || undefined)
                         return updated
@@ -1422,26 +1657,35 @@ export default function Editor({
                 )}
                 {vertex.path[0] === 'items' && Array.isArray(spec) && spec.length > 1 && parsed.graph && (
                   <form
-                    key={vertex.id + ':' + JSON.stringify(spec.slice(0, 2))}
+                    key={vertex.id + ':' + raw(text, vertex.path)}
                     onSubmit={(e) => {
                       e.preventDefault()
                       const d = new FormData(e.currentTarget)
                       operate(() => {
                         const arg = String(d.get('arg'))
-                        JSON.parse(arg)
-                        const updated = replaceRaw(text, [...vertex.path, 1], arg)
                         const type = Number(d.get('driver'))
-                        return type === driver(spec)
-                          ? updated
-                          : patch(
-                              updated,
-                              [...vertex.path, 0, ...(Array.isArray(spec[0]) ? [0] : [])],
-                              type,
-                            )
+                        checkPins(itemPins(type, JSON.parse(arg), hw.mpu), vertex)
+                        const updated = replaceRaw(text, [...vertex.path, 1], arg)
+                        const changed =
+                          type === driver(spec)
+                            ? updated
+                            : patch(
+                                updated,
+                                [...vertex.path, 0, ...(Array.isArray(spec[0]) ? [0] : [])],
+                                type,
+                              )
+                        return applyDefaults(changed, vertex.path, d)
                       })
                     }}
                   >
-                    <DriverFields initial={driver(spec)} argument={raw(text, [...vertex.path, 1])} />
+                    <DriverFields
+                      initial={driver(spec)}
+                      argument={raw(text, [...vertex.path, 1])}
+                      preset={spec[2] == null ? '' : raw(text, [...vertex.path, 2])}
+                      word={spec[3]}
+                      can={isObject(graph.doc.can)}
+                      header={spec[0]}
+                    />
                     <button>Применить параметры</button>
                   </form>
                 )}
@@ -1535,6 +1779,18 @@ export default function Editor({
               {v}
             </p>
           ))}
+          {root.controllers
+            .filter((c) => c.key !== key && c.graph.issues.length)
+            .map((c) => (
+              <button
+                type="button"
+                className="pin-row warn"
+                key={c.key}
+                onClick={() => switchController(c.key)}
+              >
+                {c.label} · {c.graph.issues[0]} →
+              </button>
+            ))}
         </aside>
       </div>
       <div role="status" className={'editor-status' + (parsed.problem || error ? ' failed' : '')}>
@@ -1569,6 +1825,9 @@ export default function Editor({
         ) : (
           <form onSubmit={deploy}>
             <h2>Отправить в контроллер</h2>
+            {active && (
+              <p className="warn">Отправляется весь проект мастера, включая все конфигурации CAN.</p>
+            )}
             <p>
               {project.name} ·{' '}
               {dirty ? 'изменения будут сохранены новой версией' : `версия ${project.revision}`}. Эталон

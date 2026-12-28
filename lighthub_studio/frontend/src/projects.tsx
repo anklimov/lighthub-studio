@@ -13,6 +13,7 @@ export type Summary = {
   baseline: number | null
 }
 export type DocumentState = {
+  can_boards: Record<string, string>
   text: string
   layout: Layout
   annotations: Record<string, string>

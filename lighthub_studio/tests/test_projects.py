@@ -3,9 +3,50 @@ import json
 import pytest
 from lighthub_core import StudioError
 from lighthub_core.controller import Snapshot
-from lighthub_core.projects import Projects
+from lighthub_core.projects import MissingItems, Projects, check_baseline
 from lighthub_core.store import Store
 from lighthub_core.transfer import export_history, import_history, pack, unpack
+
+
+def test_water_gpio_claims_only_hardware_fields():
+    items = {
+        "mist": [["HUM", 4], [[-22, 23, 54, 7, 10, 4, 20, 50, -37], {"a": {"N": 2, "pin": 25}}]],
+        "yard": [
+            "SPRINKLR",
+            {"": {"vIn": 3, "rDren": -24, "wMax": -45, "wCtr": 46}, "z": {"pin": 9, "set": 10}},
+        ],
+        "dimmer": [3, [2, 4, 7, 10, 20, 50]],
+    }
+    doc = {"items": items}
+    check_baseline(doc, None, {})
+    for n in (22, 23, 54, 37, 25, 3, 24, 45, 46, 9):
+        with pytest.raises(StudioError, match=f"MPU {n} "):
+            check_baseline({**doc, "in": [{"#": n}]}, None, {})
+    items["yard"] = [23, ["yard", {"rPump": 8, "one": {"pin": -8}}]]
+    with pytest.raises(StudioError, match="MPU 8 "):
+        check_baseline(doc, None, {})
+    check_baseline(
+        {"items": {"mist": [21, [[79, 23, 54]]], "yard": [23, {"": {"wCtr": 79, "wMin": 79}}]}},
+        None,
+        {"mpu": "due"},
+    )
+
+
+def test_can_controllers_own_their_pins_templates_and_references():
+    child = {"items": {"light": [[6, 2], 53]}}
+    master = {"can": {"conf": {"a": child, "b": child}}, "items": {"light": [6, 53]}}
+    check_baseline(master, "lh20", {"cs": 10})
+    with pytest.raises(StudioError, match="CAN b: MPU 53"):
+        check_baseline(master, "lh20", {}, can_boards={"b": "lh22"})
+    child["in"] = {"53": {}}
+    with pytest.raises(StudioError, match="CAN a: MPU 53"):
+        check_baseline(master, None, {})
+    master["can"]["conf"]["a"] = {"in": [{"#": 10, "item": "light"}]}
+    del child["in"]
+    with pytest.raises(MissingItems) as exc:
+        check_baseline(master, "lh20", {"cs": 10})
+    assert exc.value.keys == ["CAN a · light"]
+    check_baseline(master, "lh20", {"cs": 10}, exc.value.keys)
 
 
 def test_snapshot_is_not_the_master(tmp_path):
@@ -108,8 +149,9 @@ def test_legacy_protected_sections(tmp_path):
 def test_portable_history_uses_independent_key(tmp_path):
     a = Store(tmp_path / "a")
     source = Projects(a)
-    original = '{"items":{},"mqtt":["demo","host",1883,"user","mqtt-private"]}'
+    original = '{"items":{},"mqtt":["demo","host",1883,"user","mqtt-private"],"can":{"conf":{"unit":{"items":{"meter":[[22,4],[1,9600,"8N1",2,"meter-private",10000]]}}}}}'
     p = source.create("Example", None, "file", None, original)
+    assert "meter-private" not in p["text"]
     source.save(
         p["id"],
         1,
@@ -118,6 +160,7 @@ def test_portable_history_uses_independent_key(tmp_path):
         "lh22",
         True,
         annotations={"item:x": "Гостиная"},
+        can_boards={"unit": "lh20"},
     )
     password = "portable-archive"
     blob = pack(export_history(source, p["id"], 2), password)
@@ -134,6 +177,8 @@ def test_portable_history_uses_independent_key(tmp_path):
     assert restored["revision"] == 2 and restored["baseline"] is None
     assert restored["layout"]["item:x"]["x"] == 4 and restored["board"] == "lh22"
     assert restored["annotations"] == {"item:x": "Гостиная"}
+    assert restored["can_boards"] == {"unit": "lh20"}
+    assert "meter-private" not in str(restored)
     assert not target.read(restored["id"], 1)["annotations"]
     assert "Гостиная" not in target.artifact(restored["id"], 2).decode()
     assert "mqtt-private" not in str(restored)

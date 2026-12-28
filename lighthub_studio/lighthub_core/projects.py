@@ -27,6 +27,15 @@ EXAMPLE = """{
 }"""
 
 
+def can_configs(doc):
+    can = doc.get("can")
+    configs = can.get("conf") if isinstance(can, dict) else None
+    if isinstance(configs, dict):
+        for key, child in configs.items():
+            if isinstance(child, dict):
+                yield key, child
+
+
 def check_logic(obj):
     def check_keys(value):
         if isinstance(value, dict):
@@ -43,6 +52,11 @@ def check_logic(obj):
     ):
         raise StudioError("items должен быть объектом, in — массивом или объектом.")
     check_keys(obj)
+    for key, child in can_configs(obj):
+        if not isinstance(child.get("items", {}), dict) or not isinstance(
+            child.get("in", {}), (dict, list)
+        ):
+            raise StudioError(f"CAN {key}: проверьте структуру items и in.")
 
 
 def hardware_from_info(info):
@@ -64,12 +78,50 @@ class MissingItems(StudioError):
         )
 
 
-def check_baseline(doc, board, hardware, confirmed=()):
+def water_pins(code, arg, limit):
+    """Only physical GPIO parameters, never timers, setpoints or action targets."""
+    zones = arg[1] if isinstance(arg, list) and len(arg) > 1 else arg
+    if code == 21:
+        if not isinstance(arg, list) or not arg or not isinstance(arg[0], list):
+            return
+        params = arg[0]
+        for i, default in enumerate((22, 23, 54)):
+            if i < len(params):
+                pin = params[i]
+                yield default if not pin or (type(pin) is int and abs(pin) >= limit) else pin
+        if len(params) > 8 and params[8] is not None:
+            yield params[8]
+    elif code == 23 and isinstance(zones, dict):
+        root = zones.get("", zones)
+        if isinstance(root, dict):
+            for name in ("vIn", "rDren", "rPump", "wMax", "wMin", "fbDren", "fbPump", "wCtr"):
+                if root.get(name) is not None:
+                    yield root[name]
+    if isinstance(zones, dict):
+        for name, zone in zones.items():
+            if name and isinstance(zone, dict) and zone.get("pin") is not None:
+                yield zone["pin"]
+
+
+def check_baseline(doc, board, hardware, confirmed=(), can_boards=None):
+    missing = check_controller(doc, board, hardware)
+    for key, child in can_configs(doc):
+        try:
+            local = check_controller(child, (can_boards or {}).get(key), {})
+        except StudioError as exc:
+            raise StudioError(f"CAN {key}: {exc.message}", exc.status) from None
+        missing.update(f"CAN {key} · {name}" for name in local)
+    if missing and missing != set(confirmed):
+        raise MissingItems(missing)
+
+
+def check_controller(doc, board, hardware):
     profile = BOARDS["profiles"].get(board, {})
     base = BOARDS["profiles"].get(profile.get("based_on"), profile)
     # PROTECTED_PINS is a command authorization policy, not a pin reservation.
     reserved = set(base.get("reserved", []))
     reserved.add(hardware.get("cs"))
+    pin_count = {"due": 79, "mega2560": 70}.get(hardware.get("mpu"), 256)
     occupied = set()
 
     def claim(pin):
@@ -88,6 +140,11 @@ def check_baseline(doc, board, hardware, confirmed=()):
             if not pins:
                 raise StudioError("Нужен пин выхода.")
             for pin in pins if code == 3 else pins[:1]:
+                claim(pin)
+        elif code in (21, 23) and len(spec) > 1:
+            for pin in water_pins(code, spec[1], pin_count):
+                if type(pin) is int and abs(pin) >= pin_count:
+                    continue  # PINS_COUNT is the driver's disconnected pin sentinel.
                 claim(pin)
 
     missing = set()
@@ -136,8 +193,7 @@ def check_baseline(doc, board, hardware, confirmed=()):
             elif pin is not None:
                 claim(pin)
         check_actions(entry)
-    if missing and missing != set(confirmed):
-        raise MissingItems(missing)
+    return missing
 
 
 class Projects:
@@ -211,6 +267,7 @@ class Projects:
                     vault,
                     source,
                     previous["annotations"],
+                    previous["can_boards"],
                 )
             return self.read(pid)
         try:
@@ -231,12 +288,25 @@ class Projects:
             raise StudioError("У контроллера уже есть проект. Обновите список.", 409) from None
         return self.read(pid)
 
-    def _append(self, pid, revision, text, layout, board, approve, vault, source, annotations=None):
+    def _append(
+        self,
+        pid,
+        revision,
+        text,
+        layout,
+        board,
+        approve,
+        vault,
+        source,
+        annotations=None,
+        can_boards=None,
+    ):
         data = {
             "text": text,
             "layout": layout,
             "annotations": annotations or {},
             "board": board,
+            "can_boards": can_boards or {},
             "vault": vault,
             "source": source,
         }
@@ -256,7 +326,17 @@ class Projects:
         )
 
     def save(
-        self, pid, expected, text, layout, board, approve, base=None, annotations=None, confirmed=()
+        self,
+        pid,
+        expected,
+        text,
+        layout,
+        board,
+        approve,
+        base=None,
+        annotations=None,
+        confirmed=(),
+        can_boards=None,
     ):
         project = self.row(pid)
         if project["revision"] != expected:
@@ -275,8 +355,12 @@ class Projects:
                 project["device"] and self.hardware(project)["mpu"] not in profile["mpu"]
             ):
                 raise StudioError("Шаблон не подходит для MPU контроллера.")
+        if can_boards is None:
+            can_boards = previous.get("can_boards", {})
+        if any(value not in BOARDS["profiles"] for value in can_boards.values()):
+            raise StudioError("Неизвестный шаблон платы CAN.")
         if approve:
-            check_baseline(doc, board, self.hardware(project), confirmed)
+            check_baseline(doc, board, self.hardware(project), confirmed, can_boards)
         with self.db:
             self._append(
                 pid,
@@ -288,6 +372,7 @@ class Projects:
                 vault,
                 previous["source"],
                 annotations if annotations is not None else previous.get("annotations"),
+                can_boards,
             )
         return self.read(pid)
 
@@ -314,11 +399,17 @@ class Projects:
                 pretty(full) if project["source"] in ("flash", "ram") else full
             )
             data["source"] = project["source"]
-            with self.db:
-                self.db.execute(
-                    "UPDATE draft SET data=? WHERE project=? AND revision=?",
-                    (self.store.seal(f"{pid}:draft:{number}", data), pid, number),
-                )
+        elif "can_boards" not in data and any(can_configs(decode(data["text"]))):
+            # Older projections did not mask positional credentials inside can.conf.
+            data["text"], data["vault"] = mask(materialize(data["text"], data["vault"]))
+        else:
+            return data
+        data["can_boards"] = {}
+        with self.db:
+            self.db.execute(
+                "UPDATE draft SET data=? WHERE project=? AND revision=?",
+                (self.store.seal(f"{pid}:draft:{number}", data), pid, number),
+            )
         return data
 
     def artifact(self, pid, number):
@@ -331,6 +422,7 @@ class Projects:
         data = self._data(pid, number)
         del data["vault"]
         data.setdefault("annotations", {})
+        data.setdefault("can_boards", {})
         data["base"] = number
         versions = self.db.execute(
             "SELECT revision,created,approved FROM draft WHERE project=? ORDER BY revision DESC",

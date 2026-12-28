@@ -1,5 +1,5 @@
 name: LightHub Studio
-version: "1.0.0"
+version: "1.1.0"
 slug: lighthub_studio
 url: https://github.com/anklimov/lighthub-studio/tree/main/lighthub_studio
 description: Визуальный редактор LightHub, JSON, защищённые снимки и MQTT Discovery
@@ -22,8 +22,8 @@ map:
     read_only: true
     path: /homeassistant
 options:
-  factory_username: arduino
-  factory_password: password
+  factory_username: ""
+  factory_password: ""
   site_username: ""
   site_password: ""
   portal_url: "http://lazyhome.ru/cnf"
@@ -42,8 +42,8 @@ options:
   mqtt_password: ""
   discovery_prefix: homeassistant
 schema:
-  factory_username: str
-  factory_password: password
+  factory_username: str?
+  factory_password: password?
   site_username: str?
   site_password: password?
   portal_url: str

@@ -155,7 +155,15 @@ def test_access_checks_keep_history_and_recover_after_reset(tmp_path, monkeypatc
 
     async def scenario():
         nonlocal state
-        app = create_app(tmp_path, {"site_username": "different", "site_password": "private-site"})
+        app = create_app(
+            tmp_path,
+            {
+                "factory_username": "",
+                "factory_password": "",
+                "site_username": "different",
+                "site_password": "private-site",
+            },
+        )
         async with httpx.AsyncClient(
             transport=httpx.ASGITransport(app=app, client=("172.30.32.2", 1234)),
             base_url=f"http://studio/api/v1/devices/{device}/",
@@ -272,6 +280,9 @@ def test_manage_controller_via_ingress(tmp_path, monkeypatch):
             pending = request.content.decode().strip()
         elif path == "/command/reboot":
             current = pending
+        elif path == "/command/clear" and not corrupt:
+            flash = b""
+            info.update(stored="absent", saved_etag="")
         return httpx.Response(200)
 
     async def no_wait(_):
@@ -478,5 +489,25 @@ def test_manage_controller_via_ingress(tmp_path, monkeypatch):
             ).status_code == 409
             assert writes[-1][0] == "/config.json"
             assert len((await client.get(path + "/snapshots")).json()) >= 7
+            count = len(writes)
+            assert (await operate("clear")).status_code == 409
+            # Stale revision after the failed Push also blocks confirmed clear.
+            assert (await operate("clear", confirm_clear=True)).status_code == 409
+            assert len(writes) == count
+            assert (await client.post(path + "/check")).status_code == 200
+            # HTTP 200 on its own is insufficient: this board kept its Flash.
+            failed = await operate("clear", confirm_clear=True, backup=False)
+            assert failed.status_code == 409 and "не подтверждено" in failed.text
+            assert writes[count:] == [("/command/clear", b"")]
+            corrupt = False
+            config = flash
+            count = len(writes)
+            result = await operate("clear", confirm_clear=True, backup=True)
+            assert result.status_code == 200 and "Flash очищена" in result.text
+            assert writes[count:] == [("/command/clear", b"")]
+            card = (await client.get("devices")).json()[0]["snapshot"]
+            assert card["stored"] == "absent" and card["active"] and not card["flash_size"]
+            snapshot = (await client.get(path + "/snapshots")).json()[0]
+            assert snapshot["before"] == "clear" and snapshot["flash_size"] == len(config)
 
     asyncio.run(scenario())

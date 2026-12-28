@@ -1,10 +1,10 @@
 configuration:
   factory_username:
     name: Factory HTTP/OTA username
-    description: The username is set in firmware and cannot be changed by the password command.
+    description: Leave blank for arduino. Override only if the firmware uses another name.
   factory_password:
     name: Factory HTTP/OTA password
-    description: Used for a new controller or after a reset.
+    description: Leave blank for the standard LightHub factory password. Override only for custom builds.
   site_username:
     name: Site HTTP/OTA username
     description: Leave empty to use the factory username.

@@ -31,6 +31,7 @@ class Version(BaseModel):
     layout: dict[str, Point] = Field(max_length=4096)
     annotations: Annotations = Field(default_factory=dict)
     board: str | None
+    can_boards: dict[str, str] = Field(default_factory=dict, max_length=4096)
     revision: int = Field(ge=1)
     approved: bool
     created: str = Field(max_length=48)
@@ -64,7 +65,11 @@ def unpack(blob, password):
             "Не удалось открыть .lhbak. Проверьте пароль и целостность файла."
         ) from None
     for i, version in enumerate(archive.versions, 1):
-        if version.revision != i or (version.board and version.board not in BOARDS["profiles"]):
+        if (
+            version.revision != i
+            or (version.board and version.board not in BOARDS["profiles"])
+            or any(board not in BOARDS["profiles"] for board in version.can_boards.values())
+        ):
             raise StudioError("Неподдерживаемая версия проекта или платы.")
         check_logic(decode(version.text))
     return archive
@@ -88,6 +93,7 @@ def export_history(projects, pid, expected):
             "layout": data["layout"],
             "annotations": data.get("annotations", {}),
             "board": data["board"],
+            "can_boards": data.get("can_boards", {}),
         }
         total += len(json.dumps(version, ensure_ascii=False).encode())
         if total > LIMIT:
@@ -134,5 +140,6 @@ def import_history(projects, archive, name, device, expected):
                 vault,
                 "backup",
                 version.annotations,
+                version.can_boards,
             )
     return projects.read(pid)

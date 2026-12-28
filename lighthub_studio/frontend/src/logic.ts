@@ -15,6 +15,98 @@ export const drivers =
   'DMX DMXRGBW DMXRGB PWM MBUSDIM THERMO RELAY GROUP VCTEMP MBUSVC ACHAIER SPILED MOTOR PID MBUS UARTBRDG RELAYPWM DMXRGBWW VENTS ELEVATOR COUNTER HUM MERCURY SPRINKLR'.split(
     ' ',
   )
+// Indices are the firmware's commands_P codes. Only bits 8..10 are user flags.
+export const initialCommands =
+  ' ON OFF REST TOGGLE HALT XON XOFF INCREASE DECREASE ENABLE DISABLE UNFREEZE FREEZE AUTO FAN_ONLY HIGH MEDIUM LOW HEAT_COOL HEAT COOL DRY RGB HSV RESET'.split(
+    ' ',
+  )
+export const lockModes = ['Без блокировки', 'Команда · LOCKED_CMD', 'Значение · LOCKED_SET', 'Оба · FREEZE']
+export function itemFlags(word: unknown) {
+  if (typeof word !== 'number' || !Number.isSafeInteger(word) || word < 0) return []
+  return [word & 256 ? 'DISABLE' : '', ['', 'LOCKED_CMD', 'LOCKED_SET', 'FREEZE'][(word >> 9) & 3]].filter(
+    Boolean,
+  )
+}
+
+export function applyDefaults(text: string, path: Path, fields: FormData) {
+  const spec = at(JSON.parse(text), path)
+  if (!Array.isArray(spec)) throw Error('Канал не найден.')
+  const old = spec[3]
+  if (fields.has('canItem')) {
+    const id = String(fields.get('canItem') ?? '')
+    const typePath = [...path, 0]
+    if (Array.isArray(spec[0])) {
+      if (!id && spec[0].length === 2) text = replaceRaw(text, typePath, raw(text, [...typePath, 0]))
+      else if (id && Number(id) !== spec[0][1]) text = patch(text, [...typePath, 1], Number(id))
+    } else if (id) text = replaceRaw(text, typePath, `[${raw(text, typePath)},${Number(id)}]`)
+  }
+  const preset = String(fields.get('preset') ?? '').trim()
+  const command = fields.get('initialCommand')
+  const flags = Number(fields.get('lock')) * 512 + (fields.has('disabledFlag') ? 256 : 0)
+  const extra = typeof old === 'number' && old >= 0 ? old - (old % 2048) : 0
+  const word =
+    command == null
+      ? old
+      : command === '' && !flags && !extra
+        ? null
+        : extra + flags + (command === '' ? 2 : Number(command))
+  const valPath = [...path, 2],
+    cmdPath = [...path, 3]
+  if (fields.has('preset') && preset) {
+    const value = JSON.parse(preset)
+    if (
+      value !== null &&
+      typeof value !== 'number' &&
+      !Array.isArray(value) &&
+      preset !== (spec.length > 2 ? raw(text, valPath) : '')
+    )
+      throw Error('Начальное значение: число или массив JSON.')
+  }
+  const value = preset || 'null'
+  if (spec.length < 3 && (preset || word != null)) text = patch(text, valPath, null)
+  if (fields.has('preset') && (preset || spec.length > 2) && raw(text, valPath) !== value)
+    text = replaceRaw(text, valPath, value)
+  if (word !== old && (word != null || spec.length > 3)) text = patch(text, cmdPath, word)
+  return text
+}
+
+export const pinCount = (mpu?: string) => (mpu === 'due' ? 79 : mpu === 'mega2560' ? 70 : 256)
+export function itemPins(type: number, arg: unknown, mpu?: string): number[] {
+  if ([3, 5, 6, 16].includes(type))
+    return (Array.isArray(arg) ? arg.slice(0, type === 3 ? arg.length : 1) : [arg]).filter(
+      Number.isInteger,
+    ) as number[]
+  const pins: unknown[] = []
+  const limit = pinCount(mpu)
+  const zones = Array.isArray(arg) ? arg[1] : arg
+  if (type === 21 && Array.isArray(arg) && Array.isArray(arg[0])) {
+    const params = arg[0]
+    ;[22, 23, 54].forEach((fallback, i) => {
+      if (i < params.length) pins.push(!params[i] || Math.abs(params[i]) >= limit ? fallback : params[i])
+    })
+    pins.push(params[8])
+  } else if (type === 23 && isObject(zones)) {
+    const root = zones[''] ?? zones
+    if (isObject(root))
+      for (const name of ['vIn', 'rDren', 'rPump', 'wMax', 'wMin', 'fbDren', 'fbPump', 'wCtr'])
+        pins.push(root[name])
+  } else return []
+  if (isObject(zones))
+    for (const [name, zone] of Object.entries(zones)) if (name && isObject(zone)) pins.push(zone.pin)
+  // PINS_COUNT marks an unwired sensor or valve in the firmware.
+  return pins.filter(
+    (n): n is number => typeof n === 'number' && Number.isInteger(n) && Math.abs(n) < limit,
+  )
+}
+
+export function dmxDescription(type: number, arg: unknown) {
+  if (![0, 1, 2, 17].includes(type)) return
+  const addresses = Array.isArray(arg) ? arg : [arg]
+  const kind =
+    ({ 3: 'RGB', 4: 'RGBW', 5: 'RGBWW' } as Record<number, string>)[addresses.length] ??
+    ({ 0: 'Диммер', 1: 'RGBW', 2: 'RGB', 17: 'RGBWW' } as Record<number, string>)[type]
+  return `DMX ${kind} · старт ${Number.isInteger(addresses[0]) ? Math.abs(addresses[0]) : '—'}`
+}
 export const inputTypes: Record<number, string> = {
   0: 'Кнопка · низкий',
   1: 'Триггер · низкий',
@@ -47,6 +139,7 @@ export type Vertex = {
   title: string
   annotation?: string
   signedPins?: number[]
+  flags?: string[]
   kind: 'input' | 'relay' | 'item' | 'missing' | 'sensor' | 'branch'
   pin?: number
   pins?: number[]
@@ -97,6 +190,14 @@ export function boardOf(boards: Boards, id: string | null): Board | undefined {
   const base = p.based_on ? boards.profiles[p.based_on] : p
   return { ...base, ...p, pins: [...base.groups, ...(p.add_groups || [])].flatMap((g) => boards.groups[g]) }
 }
+export type ContactMode = 'auto' | 'input' | 'relay' | 'pwm'
+export function contactRole(type: string, mode: ContactMode = 'auto') {
+  if (type === 'power') return 'relay'
+  if (type === 'power_pwm') return 'pwm'
+  if (type.startsWith('opto')) return 'input'
+  if (mode === 'auto') return type === 'io_pwm' ? 'pwm' : 'input'
+  return mode === 'pwm' && type !== 'io_pwm' ? 'relay' : mode
+}
 export function pinName(board: Board | undefined, pin: number, fallback = 'MPU') {
   const p = board?.pins.find((row) => row[1] === Math.abs(pin) && !['ref', 'bus'].includes(row[2]))
   return p ? `${p[0]} (${pin})` : `${fallback} ${pin}`
@@ -110,6 +211,7 @@ export function nodeLabel(v: Vertex, board?: Board) {
     heading(v),
     pins?.map((n) => pinName(board, n)).join(', '),
     v.description,
+    v.flags?.join(' · '),
     v.can?.length ? 'CAN ' + v.can.join(', ') : '',
     v.emits?.[0]?.value,
     v.signedPins?.length ? 'подпись' : null,
@@ -133,6 +235,41 @@ export function remapNode<T>(values: Record<string, T>, id: string, next?: strin
 export const isObject = (v: unknown): v is Obj => v !== null && typeof v === 'object' && !Array.isArray(v)
 export const at = (doc: unknown, path: Path): unknown =>
   path.reduce<unknown>((a, k) => (a != null ? (a as Obj)[k] : undefined), doc)
+
+export function canControllers(doc: unknown) {
+  const configs = at(doc, ['can', 'conf'])
+  if (!isObject(configs)) return []
+  return Object.entries(configs).flatMap(([key, child]) => {
+    if (!key || !isObject(child)) return []
+    const addr = at(child, ['can', 'addr'])
+    const name = at(child, ['can', 'name'])
+    return [
+      {
+        key,
+        label: `CAN ${Number.isInteger(addr) ? addr : '—'} · ${typeof name === 'string' && name ? name + ' · ' : ''}${key}`,
+      },
+    ]
+  })
+}
+// All views share a single project revision. Master node IDs predate CAN support.
+export function controllerData<T>(values: Record<string, T>, key: string) {
+  const prefix = key ? `can:${encodeURIComponent(key)}:` : ''
+  const local: Record<string, T> = {}
+  const other: Record<string, T> = {}
+  for (const [id, value] of Object.entries(values)) {
+    if (prefix ? id.startsWith(prefix) : !id.startsWith('can:')) local[id.slice(prefix.length)] = value
+    else other[id] = value
+  }
+  return {
+    local,
+    merge(updated: Record<string, T>) {
+      return {
+        ...other,
+        ...Object.fromEntries(Object.entries(updated).map(([id, value]) => [prefix + id, value])),
+      }
+    },
+  }
+}
 export function range(text: string, path: Path) {
   const tree = parseTree(text)
   const n = tree && findNodeAtLocation(tree, path)
@@ -456,6 +593,7 @@ function dependencies(doc: Obj, vertices: Vertex[], wires: Wire[]) {
 }
 
 export const nodeHeight = (v: Vertex) =>
+  (v.flags?.length ? 24 : 0) +
   (v.can?.length ? 24 : 0) +
   126 +
   v.events.length * 29 +
@@ -516,6 +654,10 @@ export function projectGraph(
   hardware: Hardware = {},
   annotations: Record<string, string> = {},
 ) {
+  return controllerGraph(parseProject(text), board, hardware, annotations)
+}
+
+export function parseProject(text: string): unknown {
   const errors: ParseError[] = []
   const tree = parseTree(text, errors, { disallowComments: true, allowTrailingComma: false })
   if (!tree || errors.length) {
@@ -534,7 +676,15 @@ export function projectGraph(
     throw Error(`JSON · строка ${parts.length}, столбец ${parts.at(-1)!.length + 1}: ${reason}`)
   }
   checkTree(tree)
-  const doc = JSON.parse(text)
+  return JSON.parse(text)
+}
+
+export function controllerGraph(
+  doc: unknown,
+  board?: Board,
+  hardware: Hardware = {},
+  annotations: Record<string, string> = {},
+) {
   if (
     !isObject(doc) ||
     ('items' in doc && !isObject(doc.items)) ||
@@ -658,9 +808,7 @@ export function projectGraph(
     const type = driver(item)
     const relay = type === 6
     const arg = Array.isArray(item) ? item[1] : undefined
-    const pins = [3, 5, 6, 16].includes(type)
-      ? (Array.isArray(arg) ? arg.slice(0, type === 3 ? arg.length : 1) : [arg]).filter(Number.isInteger)
-      : []
+    const pins = itemPins(type, arg, hardware.mpu)
     const pin = pins[0]
     vertices.push({
       id,
@@ -669,7 +817,10 @@ export function projectGraph(
       kind: relay ? 'relay' : 'item',
       pin,
       pins,
-      description: relay ? 'Реле · тип 6' : `${drivers[type] || 'Драйвер'} · ${type < 0 ? 'JSON' : type}`,
+      description:
+        dmxDescription(type, arg) ??
+        (relay ? 'Реле · тип 6' : `${drivers[type] || 'Драйвер'} · ${type < 0 ? 'JSON' : type}`),
+      flags: Array.isArray(item) ? itemFlags(item[3]) : [],
       events: [],
       position: { x: 0, y: 0 },
     })

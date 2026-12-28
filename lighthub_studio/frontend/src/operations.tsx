@@ -12,6 +12,7 @@ export const actions = {
   otapwd: 'Изменить пароль HTTP / OTA',
   pwd: 'Записать пароль MQTT из HA',
   firmware: 'Обновить прошивку',
+  clear: 'Очистить настройки (clear)',
 }
 export type Action = keyof typeof actions
 
@@ -260,6 +261,19 @@ export function Settings({
   const portal = device.portal
   return (
     <>
+      {action === 'clear' && (
+        <>
+          <p className="error">
+            Будут стёрты Flash и системные настройки, включая сеть, адрес портала и пароли. Снимок Flash
+            сохраняет только конфигурацию JSON. Плата не перезапустится автоматически. После перезапуска
+            адрес и доступ могут измениться.
+          </p>
+          <label className="check">
+            <input type="checkbox" name="confirm_clear" required />
+            Подтверждаю очистку {device.name} · {device.mac}
+          </label>
+        </>
+      )}
       {action === 'restore' && (
         <label>
           Снимок Flash

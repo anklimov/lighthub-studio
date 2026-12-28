@@ -68,6 +68,7 @@ function Block({ data: { v, caption, outlet } }: NodeProps<BlockNode>) {
           <small>{caption}</small>
         </div>
       </div>
+      {!!v.flags?.length && <small className="item-flags">{v.flags.join(' · ')}</small>}
       {!!v.can?.length && (
         <small className="emits" title={v.can.join('\n')}>
           CAN · {v.can.join(', ')}

@@ -346,6 +346,7 @@ function Dialog({
     const { device, offer, project } = modal
     title = (offer ? 'Настроить доступ' : 'Управление') + ' · ' + device.name
     action = actions[operation]
+    danger = operation === 'clear'
     body = (
       <>
         <p>
@@ -399,7 +400,7 @@ function Dialog({
     body = (
       <>
         <dl>
-          <dt>Studio 1.0.0</dt>
+          <dt>Studio 1.1.0</dt>
           <dd>{ctx?.dev ? 'Локальный запуск' : 'HA Ingress'}</dd>
           <dt>Интерфейс</dt>
           <dd>{ctx?.interfaces.join(', ') || 'не найден'}</dd>
@@ -773,6 +774,7 @@ function App() {
           ...(offer?.auth || auth),
           snapshot: device.snapshot.id,
           action: values.action,
+          confirm_clear: data.has('confirm_clear'),
           use_site: data.has('use_site'),
           backup: data.has('backup'),
           include_ram: data.has('include_ram'),

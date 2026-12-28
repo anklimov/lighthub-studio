@@ -1,6 +1,12 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import {
+  applyDefaults,
+  canControllers,
+  contactRole,
+  controllerData,
+  raw,
+  replaceRaw,
   changeInputPin,
   boardOf,
   heading,
@@ -18,6 +24,103 @@ import {
   setIntervalMap,
 } from '../src/logic.ts'
 import { readFileSync } from 'node:fs'
+
+test('water drivers own signed GPIOs but not times, zone counts or other state', () => {
+  const items = {
+    mist: [
+      ['HUM', 12],
+      [[0, -23, 54, 10, 4, 50, 5, 20, -42], { a: { pin: 24, N: 4 }, b: { pin: -25 } }],
+    ],
+    yard: [
+      23,
+      {
+        '': { vIn: 3, rPump: 8, rDren: 9, wMin: -43, wMax: -44, fbDren: 45, fbPump: 46, wCtr: 47 },
+        zone: { pin: -7, set: 5 },
+        other: 10,
+      },
+    ],
+    spare: [3, [4, 5, 10, 20, 50]],
+  }
+  const g = projectGraph(JSON.stringify({ items }), undefined, { cs: 45 })
+  for (const pin of [22, 23, 54, 42, 24, 25]) assert.equal(g.occupied.get(pin).id, 'item:mist')
+  for (const pin of [3, 8, 9, 43, 44, 45, 46, 47, 7]) assert.equal(g.occupied.get(pin).id, 'item:yard')
+  assert.deepEqual(g.issues, ['MPU 45: зарезервирован'])
+  const due = projectGraph('{"items":{"mist":[21,[[79,23,54]]],"yard":[23,{"":{"wCtr":79}}]}}', undefined, {
+    mpu: 'due',
+  })
+  assert.equal(due.occupied.get(22).id, 'item:mist')
+  assert.ok(!due.occupied.has(79))
+  items.yard = ['SPRINKLR', ['yard', { rPump: 9, a: { pin: 22 } }]]
+  assert.match(projectGraph(JSON.stringify({ items })).issues[0], /MPU 22/)
+})
+
+test('fixed output and opto contacts override manual direction, universal pins follow it', () => {
+  assert.equal(contactRole('power', 'input'), 'relay')
+  assert.equal(contactRole('power_pwm', 'input'), 'pwm')
+  assert.equal(contactRole('opto_pair', 'relay'), 'input')
+  assert.equal(contactRole('opto_common', 'pwm'), 'input')
+  assert.equal(contactRole('io_pwm', 'input'), 'input')
+  assert.equal(contactRole('analog', 'relay'), 'relay')
+})
+
+test('DMX type follows firmware address count, not MPU numbering', () => {
+  const g = projectGraph(
+    '{"items":{"a":[0,32],"b":[1,34],"c":[2,41],"d":[17,45],"e":[["DMX",4],[10,8,9]]}}',
+  )
+  assert.deepEqual(
+    g.vertices.map((v) => v.description),
+    [
+      'DMX Диммер · старт 32',
+      'DMX RGBW · старт 34',
+      'DMX RGB · старт 41',
+      'DMX RGBWW · старт 45',
+      'DMX RGB · старт 10',
+    ],
+  )
+  assert.equal(g.occupied.size, 0)
+})
+
+test('CAN view edits preserve parent literals, initial state flags, and sibling annotations', () => {
+  const original =
+    '{"n":1.230e+4,"can":{"conf":{"xx:yy":{"can":{"addr":7},"items":{"led":[6,22]}},"other":{"items":{"led":[6,22]}}}}}'
+  const key = canControllers(JSON.parse(original))[0].key
+  const path = ['can', 'conf', key]
+  const data = new FormData()
+  data.set('initialCommand', '')
+  data.set('preset', '')
+  const child = raw(original, path)
+  const led = ['items', 'led']
+  assert.equal(applyDefaults(child, led, data), child)
+  data.set('canItem', '11')
+  data.set('lock', '3')
+  const updated = applyDefaults(child, led, data)
+  assert.deepEqual(JSON.parse(updated).items.led, [[6, 11], 22, null, 1538])
+  const result = replaceRaw(original, path, updated)
+  assert.equal(result, original.replace('[6,22]', '[[6,11],22,null,1538]'))
+  const v = projectGraph(updated).vertices[0]
+  assert.deepEqual(v.flags, ['FREEZE'])
+  assert.deepEqual(v.can, ['7:11'])
+  const all = controllerData({ 'item:led': 'master' }, key).merge({ 'item:led': 'local' })
+  assert.deepEqual(controllerData(all, '').local, { 'item:led': 'master' })
+  assert.deepEqual(controllerData(all, key).local, { 'item:led': 'local' })
+  assert.deepEqual(controllerData(all, 'other').local, {})
+})
+
+test('changing defaults preserves unrecognized bits, later slots and raw numeric values', () => {
+  const s = '{"items":{"x":[["PWM",8],[3,4,5],2.20,4098,{"q":1e-2},123]}}'
+  const d = new FormData()
+  d.set('initialCommand', '1')
+  d.set('lock', '2')
+  d.set('disabledFlag', 'on')
+  d.set('preset', '[0,1.00,2]')
+  const next = applyDefaults(s, ['items', 'x'], d)
+  assert.equal(next, s.replace('2.20,4098', '[0,1.00,2],5377'))
+  assert.deepEqual(projectGraph(next).vertices[0].flags, ['DISABLE', 'LOCKED_SET'])
+  d.delete('disabledFlag')
+  d.set('lock', '1')
+  d.set('preset', '')
+  assert.equal(applyDefaults(next, ['items', 'x'], d), s.replace('2.20,4098', 'null,4609'))
+})
 
 test('board pin labels, signed pins and node annotations stay separate from command addressing', () => {
   const board = boardOf(

@@ -79,9 +79,15 @@ def transform(text, replace):
 def confidential(path, doc):
     if not path:
         return False
+    if (
+        len(path) > 3
+        and path[:2] == ("can", "conf")
+        and isinstance(doc["can"]["conf"][path[2]], dict)
+    ):
+        return confidential(path[3:], doc["can"]["conf"][path[2]])
     if isinstance(path[-1], str) and SECRET.search(path[-1]):
         return True
-    if len(path) == 4 and path[0] == "items" and path[2:] == (1, 4):
+    if len(path) >= 4 and path[0] == "items" and path[2:4] == (1, 4):
         return driver(doc["items"][path[1]]) == 22
     return (path[0] == "mqtt" and len(path) in (2, 3) and path[-1] == 4) or (
         path[0] in ("wifi", "wlan") and path[-1] == 1

@@ -2,7 +2,7 @@
 
 [Руководство](../lighthub_studio/DOCS.md) · [Контроллер](controller.md) · [MQTT](mqtt.md) · [Сеть](network.md)
 
-Studio 1.0 поставляется как приложение Home Assistant. Образ строится из [Dockerfile](../lighthub_studio/Dockerfile): Node собирает интерфейс, затем Python запускает FastAPI и отдаёт готовую статику. Приложение использует сеть хоста для mDNS и UDP. Пользователь открывает интерфейс через Ingress.
+Studio поставляется как приложение Home Assistant. Образ строится из [Dockerfile](../lighthub_studio/Dockerfile): Node собирает интерфейс, затем Python запускает FastAPI и отдаёт готовую статику. Приложение использует сеть хоста для mDNS и UDP. Пользователь открывает интерфейс через Ingress.
 
 ## Компоненты
 

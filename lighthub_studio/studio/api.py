@@ -95,6 +95,7 @@ class Publish(Access, Selection):
 
 
 Action = Literal[
+    "clear",
     "reboot",
     "load",
     "get",
@@ -119,6 +120,7 @@ class Readopt(BaseModel):
 
 
 class Operation(Access):
+    confirm_clear: bool = False
     include_ram: bool = False
     confirmed: list[str] = Field(default_factory=list)
     snapshot: str
@@ -158,6 +160,7 @@ class Restore(Transfer):
 
 
 class Draft(BaseModel):
+    can_boards: dict[str, str] | None = Field(default=None, max_length=4096)
     confirmed: list[str] = Field(default_factory=list)
     base: int | None = Field(default=None, ge=1)
     revision: int = Field(ge=1)
@@ -444,6 +447,7 @@ def create_app(path, options, dev=False):
             data.base,
             data.annotations,
             data.confirmed,
+            data.can_boards,
         )
 
     @app.get("/api/v1/discovery")
@@ -574,6 +578,8 @@ def create_app(path, options, dev=False):
     @app.post("/api/v1/devices/{device}/operate")
     async def operate(device: str, data: Operation):
         async with operations, device_lock(device):
+            if data.action == "clear" and not data.confirm_clear:
+                raise StudioError("Подтвердите очистку Flash и системных настроек.", 409)
             row = store.get(device)
             try:
                 image = base64.b64decode(data.image, validate=True)

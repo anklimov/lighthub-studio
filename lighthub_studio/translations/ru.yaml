@@ -1,10 +1,10 @@
 configuration:
   factory_username:
     name: Заводской логин HTTP/OTA
-    description: Логин, заданный в сборке прошивки. Командой смены пароля его изменить нельзя.
+    description: Пусто — arduino. Укажите другое имя, если оно задано при сборке прошивки.
   factory_password:
     name: Заводской пароль HTTP/OTA
-    description: Для нового контроллера или входа после сброса.
+    description: Пусто — стандартный заводской пароль LightHub. Заполняйте только для нестандартной сборки.
   site_username:
     name: Логин HTTP/OTA на объекте
     description: Оставьте пустым, чтобы использовать заводской логин.

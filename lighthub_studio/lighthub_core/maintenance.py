@@ -199,10 +199,13 @@ async def maintain(store, projects, access, ha, request, image=None):
                 raise StudioError("Выберите актуальный утверждённый эталон этого контроллера.", 409)
             raw = projects.artifact(request.project, request.revision)
             doc = decode(raw)
-            board = projects.read(request.project, request.revision)["board"]
+            version = projects.read(request.project, request.revision)
+            board = version["board"]
             if board and info["mpu"] not in BOARDS["profiles"][board]["mpu"]:
                 raise StudioError("Шаблон проекта не подходит для MPU контроллера.", 409)
-            check_baseline(doc, board, hardware_from_info(info), request.confirmed)
+            check_baseline(
+                doc, board, hardware_from_info(info), request.confirmed, version["can_boards"]
+            )
             data = "".join(TOKEN.findall(raw.decode())).encode()
         else:
             saved = store.db.execute(
@@ -223,7 +226,7 @@ async def maintain(store, projects, access, ha, request, image=None):
             )
         path = "/config.json"
         tag = push_revision(data)
-    elif action != "reboot":
+    elif action not in ("reboot", "clear"):
         raise StudioError("Неизвестная команда.")
 
     def update(snap, archive=False):
@@ -279,6 +282,19 @@ async def maintain(store, projects, access, ha, request, image=None):
         raise
     if action == "pwd":
         return "Плата приняла команду pwd. Переподключение MQTT — после перезапуска."
+    if action == "clear":
+        # clear erases system settings, but does not stop the running configuration.
+        try:
+            after = await access.read(info_only=True, attempts=3)
+        except StudioError as exc:
+            raise StudioError(
+                f"Плата приняла clear, результат не подтверждён. Проверьте адрес и доступ. {exc.message}",
+                exc.status,
+            ) from None
+        if after.info["stored"] != "absent":
+            raise StudioError("Плата приняла clear, но отсутствие Flash не подтверждено.", 409)
+        update(after)
+        return "Flash очищена. Перезапуск не выполнялся. После перезапуска проверьте адрес и заводской доступ."
     if action == "log":
         after = await access.read(info_only=True, attempts=3, levels=True)
         actual = log_levels(after.info)
