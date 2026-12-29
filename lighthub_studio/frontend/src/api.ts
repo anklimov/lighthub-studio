@@ -112,6 +112,13 @@ export type CanNode = {
   confirmed: boolean
   profile: { target?: number; mode?: 'app' | 'boot' | 'recovery'; ota_capable?: boolean; age?: number }
 }
+export type CanKeyStatus = { present: boolean; valid: boolean; fingerprint: string | null }
+export type CanKeysInfo = {
+  ready: boolean
+  firmware: CanKeyStatus
+  operator: CanKeyStatus
+  error: string | null
+}
 export type CanImage = { fw: string; length: number; image_id: string }
 export type CanJob = CanImage & {
   job: string

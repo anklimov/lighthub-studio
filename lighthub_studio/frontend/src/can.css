@@ -84,6 +84,48 @@
   display: block;
   margin: 6px 0;
 }
+.can-keys,
+.can-key-form,
+.can-key-state,
+.can-keys-block {
+  margin-top: 10px;
+}
+.can-key-form {
+  display: grid;
+  gap: 8px;
+}
+.can-key-form label {
+  margin: 0;
+}
+.can-key-form input {
+  display: block;
+  margin-top: 4px;
+}
+.can-key-status {
+  display: grid;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+.can-key-state strong {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+}
+.can-key-state small {
+  display: block;
+  overflow-wrap: anywhere;
+  font: 12px/1.5 monospace;
+}
+.can-keys > small {
+  display: block;
+  margin: 6px 0;
+}
+.can-keys-block summary {
+  cursor: pointer;
+  color: #24578b;
+  font-weight: 650;
+}
 .can-diff {
   font: 13px/1.5 monospace;
   white-space: pre-wrap;

@@ -1,11 +1,12 @@
-import { useRef, useState } from 'react'
-import { Wrench, X } from 'lucide-react'
+import { useEffect, useRef, useState } from 'react'
+import { KeyRound, Wrench, X } from 'lucide-react'
 import {
   api,
   encodeFile,
   type CanImage,
   type CanInfo,
   type CanJob,
+  type CanKeysInfo,
   type CanMaster,
   type CanNode,
   type Device,
@@ -22,6 +23,129 @@ const stages: Record<string, string> = {
   rechecking: 'Проверка результата на узле',
 }
 const modes = { app: 'Приложение', boot: 'Загрузчик', recovery: 'Восстановление' }
+
+export function CanKeys() {
+  const [status, setStatus] = useState<CanKeysInfo>()
+  const [firmware, setFirmware] = useState<File>()
+  const [operator, setOperator] = useState<File>()
+  const [version, setVersion] = useState(0)
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+  const [notice, setNotice] = useState('')
+
+  async function load() {
+    try {
+      setStatus(await api<CanKeysInfo>('can/keys'))
+    } catch (e) {
+      setError((e as Error).message)
+    }
+  }
+  useEffect(() => {
+    load()
+  }, [])
+
+  async function save() {
+    if (!firmware && !operator) {
+      setError('Выберите firmware.pub, operator.pem или оба файла.')
+      return
+    }
+    setBusy(true)
+    setError('')
+    setNotice('')
+    try {
+      const data: { firmware?: string; operator?: string } = {}
+      if (firmware) {
+        if (firmware.size > 8192) throw Error('Файл ключа больше 8 КБ.')
+        data.firmware = await firmware.text()
+      }
+      if (operator) {
+        if (operator.size > 8192) throw Error('Файл ключа больше 8 КБ.')
+        data.operator = await operator.text()
+      }
+      const next = await api<CanKeysInfo>('can/keys', data)
+      setStatus(next)
+      setFirmware(undefined)
+      setOperator(undefined)
+      setVersion((v) => v + 1)
+      setNotice(next.ready ? 'Ключи сохранены. Можно выбирать пакет .lhfw.' : 'Ключи сохранены.')
+    } catch (e) {
+      setError((e as Error).message)
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const entry = (
+    label: string,
+    value?: { present: boolean; valid: boolean; fingerprint: string | null },
+  ) => (
+    <div className="can-key-state">
+      <strong>
+        <KeyRound /> {label}
+      </strong>
+      {!value ? (
+        <small>Проверка…</small>
+      ) : value.valid ? (
+        <small title={value.fingerprint || ''}>SHA-256: {value.fingerprint}</small>
+      ) : value.present ? (
+        <small className="can-alert">Файл повреждён или не подходит</small>
+      ) : (
+        <small>Не загружен</small>
+      )}
+    </div>
+  )
+
+  return (
+    <div className="can-keys">
+      <div className="can-key-status">
+        {entry('firmware.pub · открытый ключ выпуска', status?.firmware)}
+        {entry('operator.pem · закрытый ключ оператора', status?.operator)}
+      </div>
+      {status?.ready && (
+        <small className="can-state fresh">Ключи готовы к проверке пакетов и установке.</small>
+      )}
+      {status?.error && <small className="can-alert">{status.error}</small>}
+      <div key={version} className="can-key-form">
+        <label>
+          Открытый ключ выпуска · firmware.pub
+          <input
+            type="file"
+            accept=".pub,.pem,text/plain,application/x-pem-file"
+            disabled={busy}
+            onChange={(e) => setFirmware(e.target.files?.[0])}
+          />
+        </label>
+        <label>
+          Закрытый ключ оператора · operator.pem
+          <input
+            type="file"
+            accept=".pem,.pub,text/plain,application/x-pem-file"
+            disabled={busy}
+            onChange={(e) => setOperator(e.target.files?.[0])}
+          />
+        </label>
+        <button
+          type="button"
+          className="secondary"
+          onClick={save}
+          disabled={busy || (!firmware && !operator)}
+        >
+          {busy ? 'Сохранение ключей…' : 'Сохранить ключи'}
+        </button>
+      </div>
+      <small>
+        Файлы сохраняются на сервере Studio в каталоге can-ota. Закрытый ключ не передаётся обратно в
+        браузер. Для подписи новых пакетов используется отдельный firmware.pem вне Studio.
+      </small>
+      {notice && <small role="status">{notice}</small>}
+      {error && (
+        <small role="alert" className="error">
+          {error}
+        </small>
+      )}
+    </div>
+  )
+}
 
 export function PackagePicker({ select }: { select?: (value: string) => void }) {
   const [image, setImage] = useState<CanImage>()
@@ -196,8 +320,7 @@ export function NodeService({
             onSubmit={(e) => {
               e.preventDefault()
               const button = (e.nativeEvent as SubmitEvent).submitter
-              if (button instanceof HTMLButtonElement)
-                submit(button.value, new FormData(e.currentTarget))
+              if (button instanceof HTMLButtonElement) submit(button.value, new FormData(e.currentTarget))
             }}
           >
             <div className="row">
@@ -225,11 +348,7 @@ export function NodeService({
                 </button>
               )}
               {master.command && (
-                <button
-                  className="secondary"
-                  value="get"
-                  disabled={busy || (info && info.mode !== 'app')}
-                >
+                <button className="secondary" value="get" disabled={busy || (info && info.mode !== 'app')}>
                   Запросить конфигурацию (get)
                 </button>
               )}
@@ -254,13 +373,11 @@ export function NodeService({
                 </small>
               </div>
             )}
-            {(!master.node || !master.ota) && (
-              <p>Для прошивки нужны can_node:1 и can_ota:1 на мастере.</p>
-            )}
+            {(!master.node || !master.ota) && <p>Для прошивки нужны can_node:1 и can_ota:1 на мастере.</p>}
             {incompatible && (
               <p>
-                По последнему lookup узел не поддерживает этот профиль OTA. Для первой установки
-                LightSpot нужен UART.
+                По последнему lookup узел не поддерживает этот профиль OTA. Для первой установки LightSpot
+                нужен UART.
               </p>
             )}
             {master.node && master.ota && !incompatible && !info && (
@@ -268,10 +385,14 @@ export function NodeService({
             )}
             {info && master.ota && !incompatible && (
               <>
+                <details className="can-keys-block" open>
+                  <summary>Ключи CAN OTA</summary>
+                  <CanKeys />
+                </details>
                 <PackagePicker select={setImage} />
                 <p>
-                  При обрыве повторите установку с начала файла. Автоматического отката нет. После
-                  запуска задания вкладку можно закрыть.
+                  При обрыве повторите установку с начала файла. Автоматического отката нет. После запуска
+                  задания вкладку можно закрыть.
                 </p>
                 <button value="ota" disabled={busy || !image || job?.running}>
                   {info.mode === 'recovery' ? 'Восстановить по CAN' : 'Прошить по CAN'}

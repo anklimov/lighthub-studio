@@ -11,7 +11,6 @@ import httpx
 import pytest
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec, utils
-
 from lighthub_core import StudioError, lhfw
 from lighthub_core.broker import Broker
 from lighthub_core.controller import Snapshot
@@ -93,6 +92,61 @@ def make_package(path, size=90804, pc=0x08003409):
         page = image[offset : offset + 1024]
         blob += struct.pack("<I", zlib.crc32(page)) + page
     return blob, digest.hex(), operator.public_key()
+
+
+def test_can_keys_upload_without_host_login(tmp_path):
+    firmware = ec.generate_private_key(ec.SECP256R1())
+    operator = ec.generate_private_key(ec.SECP256R1())
+    pem = serialization.Encoding.PEM
+    firmware_pub = (
+        firmware.public_key()
+        .public_bytes(pem, serialization.PublicFormat.SubjectPublicKeyInfo)
+        .decode()
+    )
+    operator_pem = operator.private_bytes(
+        pem, serialization.PrivateFormat.PKCS8, serialization.NoEncryption()
+    ).decode()
+    operator_pub = (
+        operator.public_key()
+        .public_bytes(pem, serialization.PublicFormat.SubjectPublicKeyInfo)
+        .decode()
+    )
+    key_dir = tmp_path / "can-ota"
+    app = create_app(tmp_path, {"mqtt_host": "host"}, key_dir=key_dir)
+
+    async def scenario():
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app, client=("172.30.32.2", 1)),
+            base_url="http://studio/api/v1/",
+            headers={"X-LightHub-Studio": "1"},
+        ) as client:
+            initial = (await client.get("can/keys")).json()
+            assert initial["ready"] is False
+            assert not initial["firmware"]["present"] and not initial["operator"]["present"]
+            assert (await client.post("can/keys", json={})).status_code == 422
+            first = await client.post("can/keys", json={"operator": operator_pem})
+            assert first.is_success and not first.json()["ready"]
+            assert first.json()["operator"]["fingerprint"] == lhfw.fingerprint(
+                operator.public_key()
+            )
+            same = await client.post("can/keys", json={"firmware": operator_pub})
+            assert same.status_code == 409 and not (key_dir / "firmware.pub").exists()
+            bad = await client.post("can/keys", json={"firmware": "PRIVATE KEY"})
+            assert bad.status_code == 422
+            saved = await client.post("can/keys", json={"firmware": firmware_pub})
+            assert saved.is_success and saved.json()["ready"]
+            assert saved.json()["firmware"]["fingerprint"] == lhfw.fingerprint(
+                firmware.public_key()
+            )
+            assert "PRIVATE KEY" not in saved.text
+            assert (key_dir / "operator.pem").stat().st_mode & 0o777 == 0o600
+            assert (key_dir / "firmware.pub").stat().st_mode & 0o777 == 0o644
+            before = (key_dir / "operator.pem").read_bytes()
+            bad = await client.post("can/keys", json={"operator": "not a key"})
+            assert bad.status_code == 422
+            assert (key_dir / "operator.pem").read_bytes() == before
+
+    asyncio.run(scenario())
 
 
 @pytest.mark.parametrize("size,total", [(1025, 1193), (90804, 91320), (107520, 108100)])

@@ -41,6 +41,7 @@ import {
 } from './api'
 import './style.css'
 import { AttachDialog, BusSettings, NodeCard } from './Can'
+import { CanKeys } from './CanService'
 import { ProjectPage, PasteJSON, type Summary, type Project } from './projects'
 import type { Boards } from './logic'
 import {
@@ -402,7 +403,7 @@ function Dialog({
     body = (
       <>
         <dl>
-          <dt>Studio 1.3.0</dt>
+          <dt>Studio 1.4.0</dt>
           <dd>{ctx?.dev ? 'Локальный запуск' : 'HA Ingress'}</dd>
           <dt>Интерфейс</dt>
           <dd>{ctx?.interfaces.join(', ') || 'не найден'}</dd>
@@ -411,6 +412,8 @@ function Dialog({
           <dt>Защита снимков</dt>
           <dd>AES-256-GCM</dd>
         </dl>
+        <h3>Ключи CAN OTA</h3>
+        <CanKeys />
         <h3>Поиск устройств</h3>
         <p>
           Для mDNS нужна общая сеть с платой. Для отдельной LAN или VLAN укажите IP интерфейса Studio в

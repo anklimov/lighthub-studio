@@ -12,8 +12,6 @@ from fastapi import FastAPI, Query, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel, ConfigDict, Field, SecretStr, StringConstraints
-
 from lighthub_core import StudioError, lhfw
 from lighthub_core.broker import Broker
 from lighthub_core.can_ota import Gateway, Job
@@ -40,6 +38,7 @@ from lighthub_core.transfer import (
     pack,
     unpack,
 )
+from pydantic import BaseModel, ConfigDict, Field, SecretStr, StringConstraints
 
 from .homeassistant import HomeAssistant
 from .logs import Logs
@@ -142,6 +141,11 @@ class CanTarget(Bus, Access):
 
 class CanFile(BaseModel):
     image: str = Field(max_length=144136)
+
+
+class CanKeys(BaseModel):
+    firmware: str | None = Field(default=None, max_length=8192)
+    operator: SecretStr | None = Field(default=None, max_length=8192)
 
 
 class CanInstall(CanTarget, CanFile):
@@ -408,6 +412,21 @@ def create_app(path, options, dev=False, *, key_dir=None):
     @app.post("/api/v1/can/package")
     async def preview_can_file(data: CanFile):
         return lhfw.package(data.image, key_dir)[1]
+
+    @app.get("/api/v1/can/keys")
+    async def can_keys():
+        return lhfw.keys_status(key_dir)
+
+    @app.post("/api/v1/can/keys")
+    async def upload_can_keys(data: CanKeys):
+        async with operations:
+            if tasks:
+                raise StudioError("Дождитесь завершения задания CAN перед заменой ключей.", 409)
+            return lhfw.save_keys(
+                key_dir,
+                data.firmware,
+                data.operator.get_secret_value() if data.operator is not None else None,
+            )
 
     def gateway(device, data, access, *, ota=False):
         def validate():
