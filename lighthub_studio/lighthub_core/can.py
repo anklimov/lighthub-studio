@@ -28,6 +28,24 @@ def event(payload):
     except (StudioError, UnicodeError):
         return None
     if "ota" in msg:
+        if (
+            isinstance(msg["ota"], str)
+            and re.fullmatch("[0-9a-f]{16}", msg["ota"])
+            and integer(msg.get("id"))
+            and msg.get("stage")
+            in ("entering", "manifest", "writing", "verifying", "trial", "done", "failed")
+            and integer(msg.get("verified_bytes"), 0, 107520)
+            and not {
+                "mac",
+                "known",
+                "uptime",
+                "status",
+                "target",
+                "mode",
+                "ota_capable",
+            }.intersection(msg)
+        ):
+            return {k: msg[k] for k in ("ota", "id", "stage", "verified_bytes")}
         return None
     addr = msg.get("id")
     extra = {"target", "mode", "ota_capable"}
@@ -95,6 +113,7 @@ class CanRegistry:
         self.metrics = {}  # (observer, id) -> activity tied to a particular owner and MAC
         self.traffic = {}  # ID-only activity reserves an address but never creates a node
         self.connected = False
+        self.on_progress = None
 
     def refresh(self, devices):
         masters = {}
@@ -105,6 +124,7 @@ class CanRegistry:
             if not (
                 info.get("can")
                 or info.get("can_events")
+                or info.get("can_node")
                 or info.get("can_ota")
                 or "can" in config
                 or "can" in draft
@@ -287,6 +307,10 @@ class CanRegistry:
         master["monitor"] = data
         data["can_live"] = now
         addr = msg["id"]
+        if "ota" in msg:
+            if self.on_progress:
+                self.on_progress(device, msg)
+            return
         if "mac" in msg:
             mac = msg["mac"]
             key = (device, mac)
@@ -365,6 +389,45 @@ class CanRegistry:
             if src in peers and monotonic() - at <= 90 and addr not in ids:
                 ids[addr].add((src, "traffic"))
         return ids
+
+    def service_target(self, device, mac, addr, bus, etag, *, ota=False):
+        master = self.masters.get(device)
+        if (
+            not master
+            or master["bus"] != bus
+            or not etag
+            or master["info"].get("etag") != etag
+            or not master["addr"]
+            or master["problems"]
+            or master["nodes"].get(mac, {}).get("id") != addr
+            or mac_key(master["info"]["mac"]) == mac
+        ):
+            raise StudioError("Проверьте активную привязку CAN и снимок мастера.", 409)
+        now = monotonic()
+        reserved = self.reservations(device)
+        if (
+            self.binding(device, addr, now) != (device, mac)
+            or reserved[addr] != {(device, mac)}
+            or reserved[master["addr"]] != {(device, None)}
+        ):
+            raise StudioError("Конфликт адреса CAN или устаревший снимок мастера.", 409)
+        for d, peer in self.masters.items():
+            if peer["bus"] != bus:
+                continue
+            seen = self.lookups.get((d, mac), {})
+            if d != device and (mac in peer["nodes"] or mac in peer["draft"] or seen.get("known")):
+                raise StudioError("У MAC несколько владельцев. Проверьте шину CAN.", 409)
+            details = seen.get("details")
+            if (
+                ota
+                and details
+                and now - details["at"] <= 90
+                and (details["target"] not in (0, 1) or not details["ota_capable"])
+            ):
+                raise StudioError(
+                    "Профиль lookup несовместим с LightSpot OTA. Проверьте узел.", 409
+                )
+        return master["addr"]
 
     def changes(self, device, doc):
         own, nodes, problems = addresses(doc)
@@ -510,7 +573,10 @@ class CanRegistry:
                 "name": m["name"],
                 "problems": problems,
                 "events": supports(m["info"], "can_events") and supports(info, "can_events"),
-                "ota": supports(m["info"], "can_ota") and supports(info, "can_ota"),
+                "node": supports(m["info"], "can_node"),
+                "ota": supports(m["info"], "can_ota"),
+                "command": supports(m["info"], "can"),
+                "etag": m["info"].get("etag"),
                 "used": sorted(reserved),
             }
             for mac in m["nodes"].keys() | m["draft"].keys():
@@ -605,6 +671,7 @@ class CanRegistry:
                     "id": addr,
                     "name": node.get("name", ""),
                     "candidate": candidate,
+                    "active": bool(active and addr),
                     "confirmed": bool(
                         active
                         and addr

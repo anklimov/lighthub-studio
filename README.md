@@ -1,10 +1,10 @@
-# LightHub Studio 1.2
+# LightHub Studio 1.3
 
 Приложение Home Assistant для настройки контроллеров [LightHub](https://github.com/anklimov/lighthub). Откройте логику на схеме или в JSON, сохраните версию проекта, проверьте запись на плату и добавьте нужные каналы в Home Assistant через MQTT Discovery.
 
 [![Добавить репозиторий в Home Assistant](https://my.home-assistant.io/badges/supervisor_add_addon_repository.svg)](https://my.home-assistant.io/redirect/supervisor_add_addon_repository/?repository_url=https%3A%2F%2Fgithub.com%2Fanklimov%2Flighthub-studio)
 
-**[Установка и обновление](lighthub_studio/README.md)** · **[Руководство](lighthub_studio/DOCS.md)** · [Изменения в 1.2](lighthub_studio/CHANGELOG.md) · [Автономное руководство для 1.0](https://github.com/anklimov/lighthub-studio/releases/download/v1.0.0/LightHub-Studio-1.0.0-ru.html)
+**[Установка и обновление](lighthub_studio/README.md)** · **[Руководство](lighthub_studio/DOCS.md)** · [Изменения в 1.3](lighthub_studio/CHANGELOG.md) · [Автономное руководство для 1.3](https://github.com/anklimov/lighthub-studio/releases/download/v1.3.0/LightHub-Studio-1.3.0-ru.html)
 
 ![Свет у двери: вход 42 переключает реле door. Слева схема, в центре JSON, справа настройки связи.](docs/editor.png)
 
@@ -15,6 +15,7 @@
 | Попробовать без платы | **Новый проект → Кнопка → свет → Создать черновик** | Рабочий [пример в редакторе](docs/editor.md) |
 | Изменить схему подчинённой платы | Откройте проект мастера с `can.conf` → выберите устройство по CAN-адресу | [Отдельная схема в общем JSON](docs/editor.md#подчинённые-платы-can) |
 | Подключить LightSpot | **Обнаружено в сети → Привязать к мастеру** | [Назначение CAN ID и проверка активности](lighthub_studio/DOCS.md#lightspot-и-шины-can) |
+| Обновить LightSpot | **Устройства CAN → Обслуживание CAN → Проверить узел** | [Перезапрос конфигурации, прошивка и восстановление](lighthub_studio/DOCS.md#обслуживание-и-прошивка-lightspot) |
 | Подключить действующую установку | **Подключить → Только снимок → Проверить и импортировать** | Карточка и зашифрованная копия доступной Flash. Записи на плату нет |
 | Добавить свет или датчик в HA | **Опубликовать канал** на карточке | [Сущность MQTT](docs/mqtt.md) без правки YAML и перепрошивки |
 | Вернуть рабочее состояние | **История** → найдите снимок до изменения | [Выбор между снимком, эталоном и архивом](docs/recovery.md) |

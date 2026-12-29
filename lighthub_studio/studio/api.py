@@ -12,8 +12,11 @@ from fastapi import FastAPI, Query, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
-from lighthub_core import StudioError
+from pydantic import BaseModel, ConfigDict, Field, SecretStr, StringConstraints
+
+from lighthub_core import StudioError, lhfw
 from lighthub_core.broker import Broker
+from lighthub_core.can_ota import Gateway, Job
 from lighthub_core.channels import TEMPLATES, render
 from lighthub_core.controller import (
     CAN_FIELDS,
@@ -37,7 +40,6 @@ from lighthub_core.transfer import (
     pack,
     unpack,
 )
-from pydantic import BaseModel, ConfigDict, Field, SecretStr, StringConstraints
 
 from .homeassistant import HomeAssistant
 from .logs import Logs
@@ -132,6 +134,20 @@ class CanPlan(Bus):
     etag: str
 
 
+class CanTarget(Bus, Access):
+    mac: str = Field(pattern=r"^(?:[0-9A-F]{2}:){5}[0-9A-F]{2}$")
+    id: int = Field(ge=1, le=255, strict=True)
+    etag: str = Field(min_length=1, max_length=128)
+
+
+class CanFile(BaseModel):
+    image: str = Field(max_length=144136)
+
+
+class CanInstall(CanTarget, CanFile):
+    current: str | None = Field(pattern=r"^[a-f0-9]{64}$")
+
+
 class Operation(Access):
     can_plan: CanPlan | None = None
     confirm_clear: bool = False
@@ -190,7 +206,7 @@ def error(message, status):
     return JSONResponse({"detail": message}, status_code=status)
 
 
-def create_app(path, options, dev=False):
+def create_app(path, options, dev=False, *, key_dir=None):
     store = Store(path)
     projects = Projects(store)
     network = Network(options.get("interface_ip"), request_gap_ms=options.get("http_gap_ms", 250))
@@ -206,9 +222,28 @@ def create_app(path, options, dev=False):
     locks = defaultdict(asyncio.Lock)
     health = {}
     probes = asyncio.Semaphore(4)
+    key_dir = key_dir or path / "can-ota"
+    jobs = {}
+    tasks = {}
+    servicing = {}
+
+    def progress(device, msg):
+        if device in tasks:
+            tasks[device][0].progress(msg)
+
+    broker.can.on_progress = progress
+
+    def free_bus(bus):
+        if bus and bus in servicing.values():
+            raise StudioError("Шина CAN занята обслуживанием узла.", 409)
+
+    def mac_lock(mac):
+        if any(store.get(d)["mac"] == mac for d in servicing):
+            raise StudioError("Мастер занят обслуживанием узла CAN.", 409)
+        return locks[mac]
 
     def device_lock(device):
-        return locks[store.get(device)["mac"]]
+        return mac_lock(store.get(device)["mac"])
 
     def session(row, data=None):
         saved = store.credentials(row) if row["auth"] else None
@@ -275,6 +310,10 @@ def create_app(path, options, dev=False):
         try:
             yield
         finally:
+            pending = [worker for _, worker in tasks.values()]
+            for worker in pending:
+                worker.cancel()
+            await asyncio.gather(*pending, return_exceptions=True)
             if logs.transport:
                 logs.transport.close()
             task.cancel()
@@ -329,8 +368,13 @@ def create_app(path, options, dev=False):
         if store.publications():
             await asyncio.to_thread(ha.refresh_entities)
         broker.refresh_profiles()
+        can = broker.can.view(health)
+        for node in can["nodes"]:
+            job = jobs.get((node["owner"], node["mac"]))
+            if job and job.addr == node["id"] and job.bus == node["bus"]:
+                node["job"] = job.view()
         return {
-            "can": broker.can.view(health),
+            "can": can,
             "dev": dev,
             "interfaces": [str(i) for i in network.interfaces],
             "mqtt": broker.status,
@@ -357,7 +401,95 @@ def create_app(path, options, dev=False):
     async def set_can_bus(device: str, data: Bus):
         async with operations, device_lock(device):
             broker.refresh_profiles()
+            free_bus(data.bus.strip())
+            free_bus(broker.can.masters.get(device, {}).get("bus"))
             broker.can.set_bus(device, data.bus.strip())
+
+    @app.post("/api/v1/can/package")
+    async def preview_can_file(data: CanFile):
+        return lhfw.package(data.image, key_dir)[1]
+
+    def gateway(device, data, access, *, ota=False):
+        def validate():
+            broker.refresh_profiles()
+            return broker.can.service_target(
+                device, data.mac, data.id, data.bus, data.etag, ota=ota
+            )
+
+        validate()
+        return Gateway(access, data.mac, data.id, data.etag, validate)
+
+    async def reserve(device, data, *, ota=False):
+        # Reserve atomically with respect to Push, re-adoption and bus changes.
+        # Only the per-board lock survives the handoff to the transfer task.
+        async with operations:
+            free_bus(data.bus)
+            lock = device_lock(device)
+            if lock.locked():
+                raise StudioError("Мастер занят. Повторите после завершения операции.", 409)
+            access = session(store.get(device), data)
+            master = gateway(device, data, access, ota=ota)
+            await lock.acquire()
+            servicing[device] = data.bus
+
+        def release():
+            servicing.pop(device, None)
+            lock.release()
+            record(access)
+
+        return master, release
+
+    @app.post("/api/v1/devices/{device}/can/node")
+    async def inspect_node(device: str, data: CanTarget):
+        master, release = await reserve(device, data)
+        try:
+            return await master.inspect()
+        finally:
+            release()
+
+    @app.post("/api/v1/devices/{device}/can/get")
+    async def refresh_node(device: str, data: CanTarget):
+        master, release = await reserve(device, data)
+        try:
+            await master.refresh_config()
+            return {
+                "message": "Мастер отправил get. Ожидайте новый lookup узла. Применение конфигурации не подтверждено."
+            }
+        finally:
+            release()
+
+    @app.post("/api/v1/devices/{device}/can/ota", status_code=202)
+    async def install_node(device: str, data: CanInstall):
+        blob, image, firmware = lhfw.package(data.image, key_dir)
+        operator = lhfw.load_key(key_dir, operator=True)
+        if operator.public_key().public_numbers() == firmware.public_numbers():
+            raise StudioError("Для выпуска и авторизации нужны разные ключи.", 409)
+        job = Job(device, data.mac, data.id, data.bus, image)
+        master, release = await reserve(device, data, ota=True)
+
+        def complete(worker):
+            tasks.pop(device, None)
+            if worker.cancelled():
+                job.finish("cancelled", "Задание остановлено.")
+            elif worker.exception():
+                job.finish("unknown", "Операция прервана. Проверьте состояние узла.")
+            release()
+
+        worker = asyncio.create_task(master.run(job, blob, operator, data.current))
+        jobs[device, data.mac] = job
+        tasks[device] = job, worker
+        worker.add_done_callback(complete)
+        return job.view()
+
+    @app.post("/api/v1/devices/{device}/can/ota/{job_id}/cancel")
+    async def cancel_node(device: str, job_id: str):
+        if device not in tasks or tasks[device][0].job != job_id:
+            raise StudioError("Нет такого активного задания.", 409)
+        job, worker = tasks[device]
+        if job.running and not job.cancelling and job.stage != "rechecking":
+            job.cancelling = True
+            worker.cancel()
+        return job.view()
 
     @app.post("/api/v1/devices/{device}/check")
     async def check(device: str):
@@ -492,6 +624,10 @@ def create_app(path, options, dev=False):
 
     @app.post("/api/v1/probes")
     async def probe(target: Address):
+        if servicing:
+            target.ip = await network.manual(target.ip)
+            if any(store.get(d)["ip"] == target.ip for d in servicing):
+                raise StudioError("Мастер занят обслуживанием узла CAN.", 409)
         async with connection(network, target.ip, target.port, target.mac) as (
             _,
             identity,
@@ -502,7 +638,7 @@ def create_app(path, options, dev=False):
     async def adopt(mac: str, data: Import):
         if not data.mac or data.mac != mac:
             raise StudioError("Сверьте MAC контроллера.", 409)
-        async with operations, locks[mac]:
+        async with operations, mac_lock(mac):
             existing = next((d for d in store.devices() if d["mac"] == mac), None)
             row = store.get(existing["id"]) if existing else None
             pending = store.pending(row["id"]) if row else None
@@ -581,6 +717,9 @@ def create_app(path, options, dev=False):
     async def delete(device: str):
         async with operations, device_lock(device), broker.lock:
             store.forget_device(device)
+            for key in list(jobs):
+                if key[0] == device:
+                    del jobs[key]
             logs.reindex()
             health.pop(device, None)
 
@@ -608,6 +747,7 @@ def create_app(path, options, dev=False):
     @app.post("/api/v1/devices/{device}/operate")
     async def operate(device: str, data: Operation):
         async with operations, device_lock(device):
+            free_bus(store.can_settings(device).get("bus"))
             if data.action == "clear" and not data.confirm_clear:
                 raise StudioError("Подтвердите очистку Flash и системных настроек.", 409)
             if data.can_plan and (data.action != "deploy" or not data.apply or not data.backup):

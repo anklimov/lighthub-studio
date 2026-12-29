@@ -85,7 +85,10 @@ export type CanMaster = {
   addr: number | null
   bus: string
   events: boolean
+  node: boolean
   ota: boolean
+  command: boolean
+  etag: string | null
   used: number[]
   problems: string[]
 }
@@ -97,6 +100,8 @@ export type CanNode = {
   scheme: string | null
   owner: string | null
   candidate: boolean
+  active: boolean
+  job?: CanJob
   choices: string[]
   sources: { device: string; age: number; known: boolean | null }[]
   problems: string[]
@@ -106,6 +111,26 @@ export type CanNode = {
   waiting: boolean
   confirmed: boolean
   profile: { target?: number; mode?: 'app' | 'boot' | 'recovery'; ota_capable?: boolean; age?: number }
+}
+export type CanImage = { fw: string; length: number; image_id: string }
+export type CanJob = CanImage & {
+  job: string
+  running: boolean
+  cancelling: boolean
+  stage: string
+  verified_bytes: number
+  fresh: boolean
+  message: string
+}
+export type CanInfo = {
+  mode: 'app' | 'boot' | 'recovery'
+  reason: string | null
+  fw: string | null
+  image_id: string | null
+  confirmed: boolean
+  boot: number
+  layout: number
+  max: number
 }
 export type CanView = { masters: Record<string, CanMaster>; nodes: CanNode[] }
 export type CanPlan = {

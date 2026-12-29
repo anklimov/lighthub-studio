@@ -77,7 +77,12 @@ Studio запрашивает `<portal_url>/aa-bb-cc-dd-ee-ff.config.json` в н
 | `/command/reboot` | После перезапуска может сработать Pull. Проверьте обе ревизии |
 | `/command/clear` | Очищает Flash и системные настройки. После подтверждения Studio отправляет POST без тела и проверяет `stored=absent` в `info`. Автоматического перезапуска нет |
 | `/sketch` | ArduinoOTA, бинарный образ приложения `.bin`, затем повторное подключение |
+| `/command/can` | POST с `get <id>` и переводом строки. Адрес вычисляется из активной привязки `can.conf`. Ответ подтверждает отправку `sysCmd` |
+| `/api/v1/can/node/{MAC12}` | Разовый GET через мастера `can_node:1`, только для выбранного узла |
+| `/api/v1/can/{begin,proof,ota}/{MAC12}/{job}` | Авторизация оператора и передача подписанного `.lhfw` через мастера `can_ota:1` |
 
 Для OTA Studio принимает образы Due от 16 до 256 КиБ и ESP32 / ESP32-C3 от 16 КиБ до 3 МиБ. Проверка заголовка и MPU исключает часть ошибок выбора файла, но не подтверждает происхождение и набор модулей. Используйте доверенный образ своей сборки. Образ полного накопителя, загрузчик или `.hex` не подходят. Перед OTA [сохраните конфигурацию](recovery.md#перед-изменениями), после — сверьте `fw`, доступ и активную ревизию.
 
-Реализация: [чтение](../lighthub_studio/lighthub_core/controller.py), [операции](../lighthub_studio/lighthub_core/maintenance.py), [прошивка LightHub](https://github.com/anklimov/lighthub).
+Для [обновления LightSpot](../lighthub_studio/DOCS.md#обслуживание-и-прошивка-lightspot) сервис проверяет пакет и идентифицирует мастер и узел. В режиме приложения подписывает запрос `reboot ota` через `begin` и `proof`, затем проверяет переход в загрузчик. В `boot` и `recovery` подписывает манифест в новом сеансе. Один POST `ota` с точным Content-Length передаёт неизменённый файл; тайм-аут записи 60 с, ожидания ответа до 900 с. Повторов POST при потере ответа нет.
+
+Реализация: [чтение](../lighthub_studio/lighthub_core/controller.py), [операции](../lighthub_studio/lighthub_core/maintenance.py), [CAN OTA](../lighthub_studio/lighthub_core/can_ota.py), [прошивка LightHub](https://github.com/anklimov/lighthub).

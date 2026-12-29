@@ -59,9 +59,30 @@
 .can-settings .can-alert {
   color: #985109;
 }
-.can-card button {
+.can-card > button {
   margin-top: auto;
   width: 100%;
+}
+.can-service,
+.can-service > button,
+.can-image progress {
+  width: 100%;
+}
+.can-service summary {
+  cursor: pointer;
+  color: #24578b;
+}
+.can-image {
+  padding: 10px 12px;
+  margin: 10px 0;
+  border-radius: 10px;
+  background: #edf5fc;
+  overflow-wrap: anywhere;
+}
+.can-image small,
+.can-image progress {
+  display: block;
+  margin: 6px 0;
 }
 .can-diff {
   font: 13px/1.5 monospace;

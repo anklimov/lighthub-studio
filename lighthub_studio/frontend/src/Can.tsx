@@ -2,6 +2,7 @@ import { useState, useRef, useEffect } from 'react'
 import { Cable, GitFork, Radio, X } from 'lucide-react'
 import { api, type CanMaster, type CanNode, type CanView, type CanPlan, type Device } from './api'
 import type { Summary } from './projects'
+import { NodeService, PackagePicker } from './CanService'
 import './can.css'
 
 function age(s: number) {
@@ -61,8 +62,9 @@ export function BusSettings({
         </button>
       </form>
       <small>
-        Задайте одинаковое название только контроллерам на одной шине. Без группы события по ID видит лишь
-        сам наблюдатель. OTA мастера: {master.ota ? 'поддерживается' : 'не заявлена'}.
+        Задайте одинаковое название только контроллерам на одной шине. Без группы события по ID видит
+        лишь сам наблюдатель. Опрос узлов: {master.node ? 'да' : 'нет'}. Прошивка по CAN:{' '}
+        {master.ota ? 'да' : 'нет'}.
       </small>
       {master.problems.map((p) => (
         <small className="can-alert" key={p}>
@@ -74,7 +76,19 @@ export function BusSettings({
   )
 }
 
-export function NodeCard({ node: n, can, open }: { node: CanNode; can: CanView; open?: () => void }) {
+export function NodeCard({
+  node: n,
+  can,
+  open,
+  device,
+  refresh,
+}: {
+  node: CanNode
+  can: CanView
+  open?: () => void
+  device?: Device
+  refresh?: () => Promise<unknown>
+}) {
   const p = n.profile
   const owner = n.owner && can.masters[n.owner]
   const model = p.target === 1 ? 'LightSpot F103RB' : p.target ? `Цель ${p.target}` : 'Узел CAN'
@@ -133,6 +147,21 @@ export function NodeCard({ node: n, can, open }: { node: CanNode; can: CanView; 
           {p}
         </small>
       ))}
+      {n.candidate && p.target === 1 && p.ota_capable && (
+        <details className="can-service">
+          <summary>Проверить пакет LightSpot до привязки</summary>
+          <PackagePicker />
+        </details>
+      )}
+      {owner && n.active && device && refresh && (
+        <NodeService
+          key={`${device.id}/${n.id}/${owner.etag}`}
+          node={n}
+          master={owner}
+          device={device}
+          refresh={refresh}
+        />
+      )}
       {open ? (
         <button className={n.candidate ? '' : 'secondary'} onClick={open}>
           <GitFork />
@@ -252,8 +281,8 @@ export function AttachDialog({
               <pre className="can-diff">{`+ can.conf["${node.mac}"]\n${JSON.stringify({ can: { addr: id, name: label } }, null, 2)}`}</pre>
             )}
             <p>
-              Откроется черновик мастера. Для записи на плату проверьте весь проект и нажмите «Отправить в
-              контроллер».
+              Откроется черновик мастера. Для записи на плату проверьте весь проект и нажмите «Отправить
+              в контроллер».
             </p>
           </>
         )}

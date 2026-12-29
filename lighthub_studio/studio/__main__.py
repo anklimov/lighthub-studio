@@ -49,7 +49,9 @@ def main():
     config = data / "options.json"
     options = json.loads(config.read_bytes()) if config.exists() else {}
     port = args.port if args.dev else supervisor(options)
-    app = create_app(data, options, dev=args.dev)
+    app = create_app(
+        data, options, dev=args.dev, key_dir=(data if args.dev else Path("/config")) / "can-ota"
+    )
     uvicorn.run(
         app,
         host="127.0.0.1" if args.dev else "0.0.0.0",

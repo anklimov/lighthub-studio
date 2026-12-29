@@ -402,7 +402,7 @@ function Dialog({
     body = (
       <>
         <dl>
-          <dt>Studio 1.2.0</dt>
+          <dt>Studio 1.3.0</dt>
           <dd>{ctx?.dev ? 'Локальный запуск' : 'HA Ingress'}</dd>
           <dt>Интерфейс</dt>
           <dd>{ctx?.interfaces.join(', ') || 'не найден'}</dd>
@@ -1197,6 +1197,8 @@ function App() {
                     key={JSON.stringify([n.bus, n.mac])}
                     node={n}
                     can={can}
+                    device={devices.find((d) => d.id === n.owner)}
+                    refresh={refresh}
                     open={
                       project ? () => setEdit({ id: project.id, scheme: n.scheme ?? undefined }) : undefined
                     }

@@ -1,5 +1,5 @@
 name: LightHub Studio
-version: "1.2.0"
+version: "1.3.0"
 slug: lighthub_studio
 url: https://github.com/anklimov/lighthub-studio/tree/main/lighthub_studio
 description: Визуальный редактор LightHub, JSON, защищённые снимки и MQTT Discovery
@@ -18,6 +18,9 @@ host_network: true
 services:
   - mqtt:want
 map:
+  - type: addon_config
+    read_only: true
+    path: /config
   - type: homeassistant_config
     read_only: true
     path: /homeassistant

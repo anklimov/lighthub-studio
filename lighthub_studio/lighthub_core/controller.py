@@ -72,7 +72,7 @@ def mqtt_profile(config):
 
 
 MONITOR_TOPICS = ("info", "state", "can", "stats/uptime", "stats/freeheap", "stats/interval")
-CAN_FIELDS = ("can", "can_addr", "can_events", "can_ota")
+CAN_FIELDS = ("can", "can_addr", "can_events", "can_node", "can_ota")
 
 
 def monitor_profiles(config):
@@ -257,7 +257,7 @@ class Snapshot:
 
 
 @asynccontextmanager
-async def connection(network, ip, port, mac):
+async def connection(network, ip, port, mac, *, timeout=150):
     ip = await network.manual(ip)
     try:
         local = network.route(ip)
@@ -266,7 +266,7 @@ async def connection(network, ip, port, mac):
     transport = httpx.AsyncHTTPTransport(local_address=local, trust_env=False)
     try:
         async with (
-            asyncio.timeout(150),
+            asyncio.timeout(timeout),
             httpx.AsyncClient(
                 base_url=f"http://{ip}:{port}",
                 transport=transport,
