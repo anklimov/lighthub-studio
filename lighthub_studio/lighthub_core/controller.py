@@ -71,6 +71,26 @@ def mqtt_profile(config):
     return prefix, f"{root}/{out}", broadcast
 
 
+MONITOR_TOPICS = ("info", "state", "can", "stats/uptime", "stats/freeheap", "stats/interval")
+CAN_FIELDS = ("can", "can_addr", "can_events", "can_ota")
+
+
+def monitor_profiles(config):
+    """Include fallback broker names; keep credentials out of the routing table."""
+    mqtt = config.get("mqtt")
+    if not isinstance(mqtt, list) or not mqtt:
+        return ()
+    profiles = mqtt if isinstance(mqtt[0], list) else [mqtt]
+    return tuple(
+        (profile[0], entry[1], entry[2] if len(entry) > 2 else 1883)
+        for entry in profiles
+        if isinstance(entry, list)
+        and len(entry) >= 2
+        and isinstance(entry[1], str)
+        and (profile := mqtt_profile({"mqtt": entry, "topics": config.get("topics", {})}))
+    )
+
+
 def emit_topics(value, topics, out):
     if isinstance(value, list):
         for child in value:

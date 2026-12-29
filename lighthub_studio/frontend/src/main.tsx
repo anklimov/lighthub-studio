@@ -33,12 +33,14 @@ import {
   date,
   mac,
   type Candidate,
+  type CanPlan,
   type Context,
   type Device,
   type Publication,
   type Snapshot,
 } from './api'
 import './style.css'
+import { AttachDialog, BusSettings, NodeCard } from './Can'
 import { ProjectPage, PasteJSON, type Summary, type Project } from './projects'
 import type { Boards } from './logic'
 import {
@@ -400,7 +402,7 @@ function Dialog({
     body = (
       <>
         <dl>
-          <dt>Studio 1.1.0</dt>
+          <dt>Studio 1.2.0</dt>
           <dd>{ctx?.dev ? 'Локальный запуск' : 'HA Ingress'}</dd>
           <dt>Интерфейс</dt>
           <dd>{ctx?.interfaces.join(', ') || 'не найден'}</dd>
@@ -547,7 +549,14 @@ function Dialog({
 
 function App() {
   const [projects, setProjects] = useState<Summary[]>([])
-  const [edit, setEdit] = useState<{ device?: Device; id?: string; previous?: Summary }>()
+  const [edit, setEdit] = useState<{
+    device?: Device
+    id?: string
+    previous?: Summary
+    scheme?: string
+    plan?: CanPlan
+  }>()
+  const [attaching, setAttaching] = useState<string>()
   const [ctx, setCtx] = useState<Context>()
   const [devices, setDevices] = useState<Device[]>([])
   const [found, setFound] = useState<Candidate[]>([])
@@ -849,11 +858,17 @@ function App() {
     await refresh().catch((e) => setConnectionError(errorText(e)))
   }
   const candidates = found.filter((c) => !devices.some((d) => d.mac === c.mac && address(c) === address(d)))
+  const can = ctx?.can
+  const nodes = can?.nodes.filter((n) => !n.candidate) ?? []
+  const newNodes = can?.nodes.filter((n) => n.candidate) ?? []
+  const selected = newNodes.find((n) => JSON.stringify([n.bus, n.mac]) === attaching)
   if (edit)
     return (
       <>
         <ProjectPage
           {...edit}
+          can={can}
+          controllers={devices}
           portal={ctx?.portal}
           back={() => {
             setEdit(undefined)
@@ -920,6 +935,17 @@ function App() {
         {ctx?.sync_failed && (
           <div className="error">Не удалось повторить публикацию. Проверьте доступ к MQTT.</div>
         )}
+        <datalist id="can-buses">
+          {Array.from(
+            new Set(
+              Object.values(can?.masters ?? {})
+                .map((m) => m.bus)
+                .filter(Boolean),
+            ),
+          ).map((b) => (
+            <option key={b} value={b} />
+          ))}
+        </datalist>
         {!!devices.length && (
           <section>
             <h2>
@@ -1017,6 +1043,9 @@ function App() {
                       </small>
                     )}
                   </div>
+                  {can?.masters[d.id] && (
+                    <BusSettings id={d.id} master={can.masters[d.id]} refresh={refresh} />
+                  )}
                   {d.health?.state === 'factory' && (
                     <div className="access-warning row">
                       <span>На плате действует заводской пароль HTTP / OTA.</span>
@@ -1154,6 +1183,29 @@ function App() {
             })}
           </section>
         )}
+        {can && !!nodes.length && (
+          <section>
+            <h2>
+              <Network />
+              Устройства CAN <b>{nodes.length}</b>
+            </h2>
+            <div className="grid">
+              {nodes.map((n) => {
+                const project = projects.find((p) => p.device === n.owner && n.owner)
+                return (
+                  <NodeCard
+                    key={JSON.stringify([n.bus, n.mac])}
+                    node={n}
+                    can={can}
+                    open={
+                      project ? () => setEdit({ id: project.id, scheme: n.scheme ?? undefined }) : undefined
+                    }
+                  />
+                )
+              })}
+            </div>
+          </section>
+        )}
         {projects.some((p) => !p.device) && (
           <section>
             <h2>
@@ -1190,7 +1242,7 @@ function App() {
           <div className="row group">
             <h2>
               <Radio />
-              Обнаружено в сети <b>{candidates.length}</b>
+              Обнаружено в сети <b>{candidates.length + newNodes.length}</b>
             </h2>
             <button className="interface" onClick={() => setModal({ kind: 'network' })}>
               <Network />
@@ -1204,6 +1256,11 @@ function App() {
             </div>
           )}
           <div className="grid">
+            {can &&
+              newNodes.map((n) => {
+                const key = JSON.stringify([n.bus, n.mac])
+                return <NodeCard key={key} node={n} can={can} open={() => setAttaching(key)} />
+              })}
             {candidates.map((c) => (
               <article key={address(c)} className="candidate">
                 <div className="picture">{board}</div>
@@ -1224,7 +1281,7 @@ function App() {
               </article>
             ))}
           </div>
-          {!candidates.length && !error && (
+          {!candidates.length && !newNodes.length && !error && (
             <article className="empty">
               {scanning ? spin : <ScanLine />}
               <h3>{scanning ? 'Ищем LightHub в локальной сети…' : 'Новых контроллеров не найдено'}</h3>
@@ -1237,6 +1294,19 @@ function App() {
           При подключении Studio только читает настройки и сохраняет зашифрованный снимок.
         </footer>
       </main>
+      {can && selected && (
+        <AttachDialog
+          can={can}
+          node={selected}
+          devices={devices}
+          projects={projects}
+          close={() => setAttaching(undefined)}
+          add={(plan) => {
+            setAttaching(undefined)
+            setEdit({ id: plan.project, plan })
+          }}
+        />
+      )}
       {modal && (
         <Dialog
           key={

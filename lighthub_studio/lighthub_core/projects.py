@@ -227,6 +227,7 @@ class Projects:
 
     def create(self, name, device, source, snapshot, text, expected=None):
         pid = uuid4().hex
+        source_etag = None
         if device:
             self.store.get(device)
         if source in ("flash", "ram"):
@@ -236,6 +237,8 @@ class Projects:
             if not row or not row[source]:
                 raise StudioError("Источник отсутствует у выбранного контроллера.", 404)
             text = self.store.open(snapshot + ":" + source, row[source]).decode("utf-8-sig")
+            info = json.loads(self.store.open(snapshot + ":info", row["info"]))
+            source_etag = info.get("etag" if source == "ram" else "saved_etag")
         else:
             snapshot = None
             if source in ("empty", "example"):
@@ -268,6 +271,7 @@ class Projects:
                     source,
                     previous["annotations"],
                     previous["can_boards"],
+                    source_etag=source_etag,
                 )
             return self.read(pid)
         try:
@@ -283,7 +287,9 @@ class Projects:
                         self.store.seal(pid + ":protected", {}),
                     ),
                 )
-                self._append(pid, 1, editable, {}, None, False, vault, source)
+                self._append(
+                    pid, 1, editable, {}, None, False, vault, source, source_etag=source_etag
+                )
         except sqlite3.IntegrityError:
             raise StudioError("У контроллера уже есть проект. Обновите список.", 409) from None
         return self.read(pid)
@@ -300,6 +306,8 @@ class Projects:
         source,
         annotations=None,
         can_boards=None,
+        source_etag=None,
+        can_plan=None,
     ):
         data = {
             "text": text,
@@ -309,6 +317,8 @@ class Projects:
             "can_boards": can_boards or {},
             "vault": vault,
             "source": source,
+            "source_etag": source_etag,
+            "can_plan": can_plan,
         }
         self.db.execute(
             "INSERT INTO draft VALUES(?,?,?,?,?)",
@@ -337,6 +347,7 @@ class Projects:
         annotations=None,
         confirmed=(),
         can_boards=None,
+        can_plan=None,
     ):
         project = self.row(pid)
         if project["revision"] != expected:
@@ -373,6 +384,8 @@ class Projects:
                 previous["source"],
                 annotations if annotations is not None else previous.get("annotations"),
                 can_boards,
+                previous.get("source_etag"),
+                can_plan,
             )
         return self.read(pid)
 
@@ -421,6 +434,11 @@ class Projects:
         number = revision or project["revision"]
         data = self._data(pid, number)
         del data["vault"]
+        if not data.get("source_etag") and project["snapshot"]:
+            sid = project["snapshot"]
+            snapshot = self.db.execute("SELECT info FROM snapshot WHERE id=?", (sid,)).fetchone()
+            info = json.loads(self.store.open(sid + ":info", snapshot["info"]))
+            data["source_etag"] = info.get("etag" if project["source"] == "ram" else "saved_etag")
         data.setdefault("annotations", {})
         data.setdefault("can_boards", {})
         data["base"] = number

@@ -251,6 +251,26 @@ export function canControllers(doc: unknown) {
     ]
   })
 }
+
+export function attachCan(text: string, plan: { mac: string; id: number; name: string }) {
+  const doc = parseProject(text)
+  const can = at(doc, ['can'])
+  if (!isObject(can) || !Number.isInteger(can.addr) || (can.conf !== undefined && !isObject(can.conf)))
+    throw Error('Проверьте can.addr и can.conf в проекте мастера.')
+  const conf = isObject(can.conf) ? can.conf : {}
+  const normalize = (key: string) => key.replace(/[:-]/g, '').toUpperCase()
+  if (Object.keys(conf).some((key) => normalize(key) === normalize(plan.mac)))
+    throw Error('Этот MAC уже есть в проекте.')
+  if (
+    !Number.isInteger(plan.id) ||
+    plan.id < 1 ||
+    plan.id > 255 ||
+    can.addr === plan.id ||
+    Object.values(conf).some((child) => at(child, ['can', 'addr']) === plan.id)
+  )
+    throw Error('CAN ID занят или вне диапазона 1–255.')
+  return patch(text, ['can', 'conf', plan.mac], { can: { addr: plan.id, name: plan.name } })
+}
 // All views share a single project revision. Master node IDs predate CAN support.
 export function controllerData<T>(values: Record<string, T>, key: string) {
   const prefix = key ? `can:${encodeURIComponent(key)}:` : ''

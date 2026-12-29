@@ -1,0 +1,74 @@
+.can-settings {
+  padding: 10px 20px;
+  border-top: 1px solid var(--line);
+}
+.can-settings summary,
+.can-settings form,
+.can-card .can-top,
+.can-card .can-top span,
+.can-state {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.can-settings form {
+  align-items: end;
+  margin: 10px 0;
+}
+.can-settings form label {
+  margin: 0;
+  flex: 1;
+  min-width: 145px;
+}
+.can-settings summary {
+  cursor: pointer;
+  font-size: 14px;
+  color: #24578b;
+}
+.can-settings small {
+  display: block;
+  margin: 6px 0;
+}
+.can-card {
+  display: flex;
+  flex-direction: column;
+  align-items: start;
+  gap: 8px;
+  padding: 18px;
+  font-size: 14px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.can-card .can-top {
+  justify-content: space-between;
+  width: 100%;
+  color: #2357a0;
+  font-weight: 650;
+}
+.can-card h3 {
+  margin: 0;
+}
+.can-state {
+  color: #576a80;
+}
+.can-state.fresh {
+  color: #00765c;
+}
+.can-card .can-alert,
+.can-settings .can-alert {
+  color: #985109;
+}
+.can-card button {
+  margin-top: auto;
+  width: 100%;
+}
+.can-diff {
+  font: 13px/1.5 monospace;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  color: #065f46;
+  background: #effaf7;
+  padding: 12px;
+  border-radius: 10px;
+}

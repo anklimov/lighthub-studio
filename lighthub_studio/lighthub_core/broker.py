@@ -8,8 +8,12 @@ from uuid import uuid4
 import aiomqtt
 
 from . import StudioError
+from .can import CanRegistry
 from .channels import TEMPLATES, destinations, render
-from .controller import channels, mqtt_profile
+from .controller import CAN_FIELDS, MONITOR_TOPICS, channels, decode, monitor_profiles
+from .document import TOKEN
+from .maintenance import push_revision
+from .projects import Projects
 
 
 def discovery(device, channel, relay, name, template=None, subpath="", state_topic=""):
@@ -61,8 +65,12 @@ class Broker:
         self.values = {}
         self.subscribed = set()
         self.profiles = {}
+        self.routes = {}
         self.monitors = {}
         self.version = None
+        self.can = CanRegistry(store)
+        self.projects = Projects(store)
+        self.profile_version = None
         self.lock = asyncio.Lock()
         self.sync_failed = False
 
@@ -155,19 +163,36 @@ class Broker:
         prefix, _, key = topic.partition("/$")
         if prefix in self.monitors and key:
             d = self.monitors[prefix]
+            if key == "can":
+                routes = self.routes.get(prefix, ())
+                if not msg.retain and len(routes) == 1:
+                    self.can.receive(next(iter(routes)), msg.payload, d)
+                return
             if key == "info":
                 try:
-                    info = json.loads(msg.payload) if len(msg.payload) <= 16384 else None
+                    info = decode(msg.payload) if len(msg.payload) <= 16384 else None
                     if isinstance(info, dict) and isinstance(info.get("mac"), str):
                         d["info"] = {
                             k: info[k]
-                            for k in ("mac", "etag", "saved_etag", "fw", "active", "busy")
+                            for k in (
+                                "mac",
+                                "etag",
+                                "saved_etag",
+                                "fw",
+                                "active",
+                                "busy",
+                                *CAN_FIELDS,
+                            )
                             if k in info
                         }
                         if not msg.retain:
                             d["live"] = monotonic()
-                except (ValueError, RecursionError):
-                    pass
+                        else:
+                            d.setdefault("connected_at", monotonic())
+                    else:
+                        d.pop("info", None)
+                except StudioError:
+                    d.pop("info", None)
                 return
             if key.startswith("stats/"):
                 name = key[6:]
@@ -199,22 +224,61 @@ class Broker:
             self.on_event(topic, value)
         self.values[topic] = value
 
-    async def subscriptions(self):
-        version = tuple(self.store.db.execute("SELECT id,latest FROM device ORDER BY id"))
-        if version != self.version:
+    def profile_versions(self):
+        return tuple(
+            self.store.db.execute(
+                """SELECT d.id,d.latest,d.name,p.id,p.revision FROM device d
+               LEFT JOIN project p ON p.device=d.id ORDER BY d.id"""
+            )
+        )
+
+    def refresh_profiles(self):
+        version = self.profile_versions()
+        if version != self.profile_version:
             self.profiles = {}
-            for device, _ in version:
+            routes = {}
+            devices = []
+            for device, _, name, pid, revision in version:
                 snap = self.store.snapshot(device)
-                profile = mqtt_profile(snap.active_config())
-                if profile:
-                    self.profiles[device] = profile[0]
-            self.monitors = {p: self.monitors.get(p, {}) for p in self.profiles.values()}
-            self.version = version
-        wanted = {
-            f"{p}/${k}"
-            for p in self.monitors
-            for k in ("info", "state", "stats/uptime", "stats/freeheap", "stats/interval")
-        }
+                config = snap.active_config()
+                draft = {}
+                if pid:
+                    raw = self.projects.artifact(pid, revision)
+                    draft = decode(raw)
+                    # A pending Flash update can leave the last deployed revision in RAM.
+                    if not snap.source and snap.info.get("active") and snap.info.get("etag"):
+                        compact = "".join(TOKEN.findall(raw.decode())).encode()
+                        if push_revision(compact) == snap.info["etag"]:
+                            config = draft
+                if not config and snap.info.get("active") and snap.info.get("etag"):
+                    config = self.store.previous_active_config(device, snap.info["etag"])
+                profiles = monitor_profiles(config)
+                prior = self.can.masters.get(device)
+                if (
+                    not config
+                    and prior
+                    and snap.info.get("active")
+                    and snap.info.get("etag")
+                    and prior["info"].get("etag") == snap.info["etag"]
+                ):
+                    # Preserve the verified active bus while Push has only replaced Flash.
+                    config = prior["active_can"]
+                    profiles = prior["profile"]
+                if profiles:
+                    self.profiles[device] = profiles[0][0]
+                for prefix, _, _ in profiles:
+                    routes.setdefault(prefix, set()).add(device)
+                devices.append((device, name, snap.info, config, profiles, draft))
+            self.routes = routes
+            self.monitors = {p: self.monitors.get(p, {}) for p in routes}
+            self.can.refresh(devices)
+            self.profile_version = version
+        self.can.monitor(self.routes, self.monitors, bool(self.client))
+        return version
+
+    async def subscriptions(self):
+        self.version = self.refresh_profiles()
+        wanted = {f"{p}/${k}" for p in self.monitors for k in MONITOR_TOPICS}
         for row in self.store.publications():
             if row["broker"] == self.identity and row["action"] not in ("manual", "remove"):
                 wanted.update(
@@ -231,7 +295,8 @@ class Broker:
             await client.unsubscribe(topic)
             self.subscribed.discard(topic)
             self.values.pop(topic, None)
-        for topic in wanted - self.subscribed:
+        # Subscribe to the identity first, before accepting live CAN evidence.
+        for topic in sorted(wanted - self.subscribed, key=lambda t: not t.endswith("/$info")):
             self.subscribed.add(topic)
             try:
                 await client.subscribe(topic)
@@ -245,11 +310,7 @@ class Broker:
         while True:
             await asyncio.sleep(3)
             async with self.lock:
-                if (
-                    self.client
-                    and tuple(self.store.db.execute("SELECT id,latest FROM device ORDER BY id"))
-                    != self.version
-                ):
+                if self.client and self.profile_versions() != self.version:
                     await self.subscriptions()
 
     async def listen(self, client, birth):
@@ -303,7 +364,10 @@ class Broker:
                 self.subscribed.clear()
                 self.monitors.clear()
                 self.profiles.clear()
+                self.routes.clear()
                 self.version = None
+                self.profile_version = None
+                self.can.monitor({}, {}, False)
             await asyncio.sleep(8)
 
     async def sync(self):

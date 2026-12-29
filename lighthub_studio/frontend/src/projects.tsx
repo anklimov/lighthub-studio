@@ -1,6 +1,6 @@
 import { lazy, Suspense, useEffect, useState, type FormEvent } from 'react'
 import { ArrowLeft, ArrowRight, FilePlus2, GitFork, LoaderCircle, LockKeyhole } from 'lucide-react'
-import { api, encodeFile, type Device } from './api'
+import { api, encodeFile, type Device, type CanPlan, type CanView } from './api'
 import type { Boards, Hardware, Layout } from './logic'
 import './projects.css'
 
@@ -23,6 +23,7 @@ export type DocumentState = {
 export type Project = Summary &
   DocumentState & {
     source: string
+    can_plan?: Pick<CanPlan, 'mac' | 'device' | 'id' | 'bus' | 'etag'> | null
     hardware: Hardware
     versions: { revision: number; approved: number; created: string }[]
   }
@@ -76,12 +77,20 @@ export function PasteJSON({ required = true }: { required?: boolean }) {
 }
 
 export function ProjectPage({
+  scheme,
+  plan,
+  can,
+  controllers,
   device,
   id,
   back,
   previous,
   portal,
 }: {
+  scheme?: string
+  plan?: CanPlan
+  can?: CanView
+  controllers: Device[]
   device?: Device
   id?: string
   back: () => void
@@ -150,7 +159,15 @@ export function ProjectPage({
           </div>
         }
       >
-        <Editor initial={project} boards={boards} back={back} />
+        <Editor
+          initial={project}
+          boards={boards}
+          back={back}
+          scheme={scheme}
+          plan={plan}
+          can={can}
+          controllers={controllers}
+        />
       </Suspense>
     )
   return (

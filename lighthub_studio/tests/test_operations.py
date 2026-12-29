@@ -1,10 +1,12 @@
 import asyncio
 import json
 from base64 import b64encode
+from types import SimpleNamespace
 
 import httpx
 import pytest
 from lighthub_core import StudioError
+from lighthub_core.broker import Broker
 from lighthub_core.channels import TEMPLATES, render
 from lighthub_core.controller import Snapshot, channels, decode
 from lighthub_core.maintenance import portal, push_revision
@@ -15,6 +17,185 @@ from studio.homeassistant import HomeAssistant
 
 MAC = "001122334455"
 RAW = b'{"mqtt":["demo","host",1883,"user","mqtt-private"],"items":{"lamp":[6,22]}}'
+
+
+@pytest.mark.parametrize("existing", [False, True])
+def test_can_provision_checks_peers_and_waits_for_owner(tmp_path, monkeypatch, existing):
+    child = "02:00:00:00:00:A1"
+    old = "02:00:00:00:00:A2"
+    original = json.loads(RAW)
+    original["can"] = {"addr": 14}
+    if existing:
+        original["can"]["conf"] = {old: {"can": {"addr": 22}}}
+    info = {
+        "api": 1,
+        "mac": MAC,
+        "mpu": "due",
+        "fw": "demo",
+        "can_events": 1,
+        "can_addr": 14,
+        "stored": "present",
+        "etag": "a",
+        "saved_etag": "a",
+        "busy": 0,
+        "active": 1,
+        "max": 8192,
+        "get": 1,
+    }
+    peer = dict(info, mac="000000000022", can_addr=15)
+    flash = json.dumps(original).encode()
+    store = Store(tmp_path)
+    device = store.save(Snapshot(info, flash, None), "Demo", "192.0.2.1", 80)
+    second = store.save(
+        Snapshot(peer, b'{"can":{"addr":15},"mqtt":["second","host"]}', None),
+        "Peer",
+        "192.0.2.2",
+        80,
+    )
+    store.db.close()
+    writes = []
+    now = 1000
+    monkeypatch.setattr("lighthub_core.can.monotonic", lambda: now)
+    monkeypatch.setattr("studio.api.monotonic", lambda: now)
+
+    def board(request):
+        nonlocal flash
+        path = request.url.path
+        target = peer if request.url.host == "192.0.2.2" else info
+        if path == "/":
+            return httpx.Response(301, headers={"Location": "/?mac=" + target["mac"]})
+        if request.method == "GET":
+            raw = json.dumps(target).encode() if path == "/api/v1/info" else flash
+            return httpx.Response(200, stream=httpx.ByteStream(raw))
+        assert target is info
+        writes.append(path)
+        if path == "/config.json":
+            flash = request.content
+            info.update(saved_etag=push_revision(flash), get=0)
+        elif path == "/command/load":
+            info["etag"] = info["saved_etag"]
+        return httpx.Response(200)
+
+    async def no_wait(_):
+        pass
+
+    monkeypatch.setattr(asyncio, "sleep", no_wait)
+    monkeypatch.setattr(httpx, "AsyncHTTPTransport", lambda **kw: httpx.MockTransport(board))
+
+    def attach(*args, **kwargs):
+        nonlocal broker
+        broker = Broker(*args, **kwargs)
+        return broker
+
+    broker = None
+    monkeypatch.setattr("studio.api.Broker", attach)
+
+    def send(d, key, msg):
+        broker.receive(
+            SimpleNamespace(
+                topic=broker.profiles[d] + "/$" + key,
+                payload=json.dumps(msg).encode(),
+                retain=False,
+            )
+        )
+
+    async def scenario():
+        nonlocal now
+        app = create_app(tmp_path, {"mqtt_host": "host"})
+        broker.client = SimpleNamespace(subscribe=no_wait)
+        await broker.subscriptions()
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app, client=("172.30.32.2", 1)),
+            base_url="http://studio/api/v1/",
+            headers={"X-LightHub-Studio": "1"},
+        ) as client:
+            for d, meta in [(device, info), (second, peer)]:
+                send(d, "info", meta)
+                assert (await client.put(f"devices/{d}/can", json={"bus": "lab"})).is_success
+            send(second, "can", {"mac": child, "known": False})
+            send(second, "can", {"id": 11, "status": 7})
+            now += 3
+            v = (await client.get("context")).json()["can"]
+            assert 11 in v["masters"][device]["used"]
+            assert device in next(n for n in v["nodes"] if n["candidate"])["choices"]
+            sid = broker.store.get(device)["latest"]
+            p = (
+                await client.post(
+                    "projects",
+                    json={"name": "Demo", "source": "flash", "device": device, "snapshot": sid},
+                )
+            ).json()
+            doc = json.loads(p["text"])
+            doc["can"].setdefault("conf", {})[child] = {"can": {"name": "lightspot", "addr": 15}}
+            layout = {"item:lamp": {"x": 11, "y": 12}}
+            plan = {"bus": "lab", "mac": child, "id": 15, "device": device, "etag": "a"}
+
+            async def save(p):
+                result = await client.put(
+                    "projects/" + p["id"],
+                    json=dict(
+                        p,
+                        text=json.dumps(doc),
+                        layout=layout,
+                        can_plan=plan,
+                        can_boards={old: "lh22"} if existing else {},
+                    ),
+                )
+                assert result.is_success
+                return result.json()
+
+            p = await save(p)
+
+            async def deploy(revision, can_plan=plan):
+                return await client.post(
+                    f"devices/{device}/operate",
+                    json={
+                        "snapshot": sid,
+                        "project": p["id"],
+                        "revision": revision,
+                        "action": "deploy",
+                        "automatic": True,
+                        "apply": True,
+                        "backup": True,
+                        "can_plan": can_plan,
+                    },
+                )
+
+            blocked = await deploy(2)
+            assert blocked.status_code == 409 and "CAN ID 15" in blocked.text
+            doc = json.loads(p["text"])
+            plan["id"] = doc["can"]["conf"][child]["can"]["addr"] = 21
+            p = await save(p)
+            reopened = (await client.get("projects/" + p["id"])).json()
+            assert reopened["can_plan"] == plan
+            assert (await deploy(3, None)).status_code == 409
+            assert (await deploy(2)).status_code == 409
+            peer["etag"] = "b"
+            assert (await deploy(3)).status_code == 409 and not writes
+            peer["etag"] = "a"
+            result = await deploy(3)
+            assert result.is_success, result.text
+            assert writes == ["/config.json", "/command/load"]
+            assert broker.store.history(device)[0]["before"] == "deploy"
+            final = json.loads(flash)
+            assert final["can"]["conf"].pop(child) == {"can": {"name": "lightspot", "addr": 21}}
+            if not existing:
+                del final["can"]["conf"]
+            assert final == original and info["etag"] == push_revision(flash)
+            assert p["layout"] == layout and p["can_boards"] == ({old: "lh22"} if existing else {})
+            send(device, "info", info)
+            send(second, "can", {"id": 21, "uptime": 0})
+
+            def node():
+                return next(n for n in broker.can.view()["nodes"] if n["mac"] == child)
+
+            assert node()["waiting"] and node()["uptime"] == 0
+            assert not (await client.get("projects/" + p["id"])).json().get("can_plan")
+            send(device, "can", {"mac": child, "known": True, "id": 21})
+            assert node()["confirmed"] and not node()["waiting"]
+            assert (await deploy(3)).status_code == 409 and len(writes) == 2
+
+    asyncio.run(scenario())
 
 
 def test_routes_and_portal(monkeypatch):

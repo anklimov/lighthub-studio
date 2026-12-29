@@ -26,7 +26,18 @@ import {
   Send,
   Undo2,
 } from 'lucide-react'
-import { api, date, address, mac, checkDevice, type Device, type Context } from './api'
+import {
+  api,
+  date,
+  address,
+  mac,
+  checkDevice,
+  type Device,
+  type Context,
+  type CanPlan,
+  type CanView,
+} from './api'
+import { AttachDialog } from './Can'
 import { Credentials, Health, OperationOptions } from './operations'
 import { sources, type Project, type DocumentState } from './projects'
 import Canvas from './Canvas'
@@ -41,6 +52,7 @@ import {
   lockModes,
   contactRole,
   canControllers,
+  attachCan,
   controllerGraph,
   controllerData,
   parseProject,
@@ -457,10 +469,18 @@ function Command({ value = 'TOGGLE' }: { value?: string }) {
 }
 
 export default function Editor({
+  scheme,
+  plan,
+  can,
+  controllers,
   initial,
   boards,
   back,
 }: {
+  scheme?: string
+  plan?: CanPlan
+  can?: CanView
+  controllers: Device[]
   initial: Project
   boards: Boards
   back: () => void
@@ -470,7 +490,13 @@ export default function Editor({
   const [index, setIndex] = useState(0)
   const [mode, setMode] = useState<Mode>('graph')
   const [panel, setPanel] = useState<Panel>('inspect')
-  const [controller, setController] = useState('')
+  const [controller, setController] = useState(scheme ?? '')
+  const [adding, setAdding] = useState<string>()
+  const [assigned, setAssigned] = useState<Project['can_plan']>(initial.can_plan)
+  const staged = useRef(false)
+  const available =
+    can?.nodes.filter((n) => n.candidate && project.device && n.choices.includes(project.device)) ?? []
+  const candidate = available.find((n) => n.mac === adding)
   const [contactMode, setContactMode] = useState<ContactMode>('auto')
   const [selected, setSelected] = useState<string>()
   const [focus, setFocus] = useState<{ id: string }>()
@@ -529,6 +555,7 @@ export default function Editor({
   }, [current.text, current.can_boards, current.board, current.annotations, boards, project.hardware])
   const active = controller ? root.controllers.find((c) => c.key === controller) : undefined
   const view = active ?? root.controllers[0]
+  const pending = assigned && root.controllers.some((c) => c.key === assigned.mac) ? assigned : undefined
   const key = active?.key ?? ''
   const scope: Path = key ? ['can', 'conf', key] : []
   const positions = useMemo(() => controllerData(current.layout, key), [current.layout, key])
@@ -577,6 +604,34 @@ export default function Editor({
     setError('')
     setMessage('')
   }
+  function addCan(next: CanPlan) {
+    setAdding(undefined)
+    try {
+      if (
+        next.project !== project.id ||
+        next.revision !== project.revision ||
+        next.device !== project.device
+      )
+        throw Error('Проект изменился. Откройте актуальную версию и выберите узел ещё раз.')
+      const text = attachCan(current.text, next)
+      changeFull({ text })
+      setAssigned(next)
+      setController(next.mac)
+      setSelected(undefined)
+      setPanel('inspect')
+      setFocus(undefined)
+      setSelection(range(text, ['can', 'conf', next.mac]))
+      setMode(window.innerWidth < 900 ? 'json' : 'split')
+    } catch (e) {
+      setError((e as Error).message)
+    }
+  }
+  useEffect(() => {
+    if (plan && !staged.current) {
+      staged.current = true
+      addCan(plan)
+    }
+  }, [plan])
   function switchController(next: string) {
     setController(next)
     setSelected(undefined)
@@ -641,7 +696,7 @@ export default function Editor({
   async function persist(approve: boolean) {
     const next = await api<Project>(
       'projects/' + project.id,
-      { ...current, revision: project.revision, approve },
+      { ...current, revision: project.revision, approve, can_plan: pending },
       'PUT',
     )
     setProject(next)
@@ -676,11 +731,12 @@ export default function Editor({
       const version = dirty ? await persist(false) : project
       const result = await api<{ message: string }>(`devices/${targetDevice.id}/operate`, {
         action: 'deploy',
+        can_plan: pending,
         project: version.id,
         revision: version.revision,
         snapshot: targetDevice.snapshot.id,
-        apply: data.has('apply'),
-        backup: data.has('backup'),
+        apply: !!pending || data.has('apply'),
+        backup: !!pending || data.has('backup'),
         include_ram: data.has('include_ram'),
         automatic: data.has('automatic'),
         saved: data.has('saved'),
@@ -690,6 +746,7 @@ export default function Editor({
       const text = `${targetDevice.name} · версия ${version.revision}. ${result.message}`
       setMessage(text)
       setDelivery({ ok: true, text })
+      setAssigned(undefined)
     } catch (e) {
       const text = (e as Error).message
       setError(text)
@@ -1142,6 +1199,21 @@ export default function Editor({
         </div>
       </div>
       <div className="palette">
+        {available.length > 0 && !pending && (
+          <select
+            aria-label="Добавить устройство CAN"
+            value=""
+            disabled={locked}
+            onChange={(e) => setAdding(e.target.value)}
+          >
+            <option value="">CAN + · {available.length}</option>
+            {available.map((n) => (
+              <option key={n.mac} value={n.mac}>
+                {n.mac}
+              </option>
+            ))}
+          </select>
+        )}
         {root.controllers.length > 1 && (
           <select
             className="can-controller"
@@ -1800,6 +1872,16 @@ export default function Editor({
           `${graph.vertices.length} узлов · ${graph.wires.length} связей · ${graph.issues.length + graph.warnings.length} замечаний`}
         <span>{busy ? 'Сохранение…' : dirty ? 'Есть изменения' : 'Сохранено в Studio'}</span>
       </div>
+      {can && candidate && (
+        <AttachDialog
+          can={can}
+          node={candidate}
+          devices={controllers}
+          projects={[project]}
+          close={() => setAdding(undefined)}
+          add={addCan}
+        />
+      )}
       <dialog
         aria-label="Отправить в контроллер"
         ref={deployment}
@@ -1825,6 +1907,15 @@ export default function Editor({
         ) : (
           <form onSubmit={deploy}>
             <h2>Отправить в контроллер</h2>
+            {pending && (
+              <>
+                <p className="note">
+                  Назначить CAN ID {pending.id} · {pending.mac}. Будут выполнены снимок Flash, Push всего
+                  проекта и load. Ответ узла проверяется отдельно.
+                </p>
+                <pre className="can-diff">{raw(current.text, ['can', 'conf', pending.mac])}</pre>
+              </>
+            )}
             {active && (
               <p className="warn">Отправляется весь проект мастера, включая все конфигурации CAN.</p>
             )}
@@ -1864,7 +1955,7 @@ export default function Editor({
                   <>
                     <Health device={targetDevice} />
                     <Credentials key={targetDevice.id} device={targetDevice} />
-                    <OperationOptions action="deploy" backups={backups} />
+                    {!pending && <OperationOptions action="deploy" backups={backups} />}
                   </>
                 )}
                 <div className="note">

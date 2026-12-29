@@ -112,7 +112,9 @@ async def send(network, row, auth, path, body=b""):
             )
 
 
-async def maintain(store, projects, access, ha, request, image=None):
+async def maintain(
+    store, projects, access, ha, request, image=None, before_push=None, before_load=None
+):
     row = access.row
     device = row["id"]
     action = request.action
@@ -261,11 +263,16 @@ async def maintain(store, projects, access, ha, request, image=None):
                 )
             await send(access.network, row, access.auth, path, body)
 
+    if deferred:
+        before = await access.read(attempts=3, include_ram=request.include_ram)
+        if before.info != info:
+            raise ReadingChanged("Состояние изменилось перед записью. Обновите карточку.", 409)
+    if action in ("push", "deploy") and before_push:
+        await before_push(info, doc)
+        project = projects.row(request.project)
+        if project["revision" if action == "deploy" else "baseline"] != request.revision:
+            raise StudioError("Проект изменился перед записью. Откройте актуальную версию.", 409)
     if request.backup:
-        if deferred:
-            before = await access.read(attempts=3, include_ram=request.include_ram)
-            if before.info != info:
-                raise ReadingChanged("Состояние изменилось перед записью. Обновите карточку.", 409)
         update(before, True)
     if action == "otapwd":
         # ArduinoOTA caches Basic Auth at startup. Keep both until login succeeds.
@@ -342,6 +349,8 @@ async def maintain(store, projects, access, ha, request, image=None):
         if not request.apply:
             return f"Flash: записано и проверено {len(data)} Б · {tag}. Команда load не отправлялась. Активная ревизия: {written.info.get('etag') or 'нет'}."
         try:
+            if before_load:
+                before_load()
             await write("/command/load", expected=written.info)
         except StudioError as exc:
             raise StudioError(

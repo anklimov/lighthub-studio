@@ -2,6 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import {
   applyDefaults,
+  attachCan,
   canControllers,
   contactRole,
   controllerData,
@@ -24,6 +25,25 @@ import {
   setIntervalMap,
 } from '../src/logic.ts'
 import { readFileSync } from 'node:fs'
+
+test('stage CAN addition in the current draft without reserializing the master or siblings', () => {
+  const plan = { mac: '02:00:00:00:00:AA', id: 21, name: 'room' }
+  for (const s of [
+    '{"can":{"addr":1},"edit":2.300e-1}',
+    '{"can":{"addr":1,"conf":{"02:00:00:00:00:BB":{"can":{"addr":22}}}},"edit":2.300e-1}',
+  ]) {
+    const updated = attachCan(s, plan)
+    assert.ok(updated.includes('2.300e-1'))
+    const d = JSON.parse(updated)
+    assert.deepEqual(d.can.conf[plan.mac], { can: { addr: 21, name: 'room' } })
+    delete d.can.conf[plan.mac]
+    if (!Object.keys(d.can.conf).length) delete d.can.conf
+    assert.deepEqual(d, JSON.parse(s))
+    assert.throws(() => attachCan(updated, plan))
+    assert.throws(() => attachCan(s, { ...plan, id: 1 }))
+    assert.throws(() => attachCan(updated, { ...plan, mac: '02:00:00:00:00:CC' }))
+  }
+})
 
 test('water drivers own signed GPIOs but not times, zone counts or other state', () => {
   const items = {

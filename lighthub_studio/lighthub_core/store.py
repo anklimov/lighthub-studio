@@ -43,6 +43,9 @@ class Store:
             CREATE TABLE IF NOT EXISTS operation_options (
                 action TEXT PRIMARY KEY, backup INTEGER NOT NULL
             );
+            CREATE TABLE IF NOT EXISTS can_settings (
+                device TEXT PRIMARY KEY REFERENCES device ON DELETE CASCADE, data BLOB NOT NULL
+            );
             CREATE TABLE IF NOT EXISTS project (
                 id TEXT PRIMARY KEY, device TEXT UNIQUE REFERENCES device, name TEXT NOT NULL,
                 source TEXT NOT NULL, snapshot TEXT REFERENCES snapshot, protected BLOB NOT NULL,
@@ -127,12 +130,44 @@ class Store:
     def snapshot(self, device):
         sid = self.get(device)["latest"]
         row = self.db.execute("SELECT * FROM snapshot WHERE id=?", (sid,)).fetchone()
+        return self._snapshot(row)
+
+    def _snapshot(self, row):
         from .controller import Snapshot
+
+        sid = row["id"]
 
         def part(key):
             return self.open(sid + ":" + key, row[key]) if row[key] else None
 
         return Snapshot(json.loads(part("info")), part("flash"), part("ram"))
+
+    def previous_active_config(self, device, etag):
+        # A Push without load replaces Flash, but an archived pre-write snapshot
+        # can still identify the running revision after a service restart.
+        rows = self.db.execute(
+            """SELECT * FROM snapshot WHERE device=? AND id != (SELECT latest FROM device WHERE id=?)
+               ORDER BY created DESC LIMIT 50""",
+            (device, device),
+        )
+        for row in rows:
+            info = json.loads(self.open(row["id"] + ":info", row["info"]))
+            if info.get("active") and info.get("etag") == etag:
+                snap = self._snapshot(row)
+                if snap.source:
+                    return snap.active_config()
+        return {}
+
+    def can_settings(self, device):
+        row = self.db.execute("SELECT data FROM can_settings WHERE device=?", (device,)).fetchone()
+        return json.loads(self.open(device + ":can", row["data"])) if row else {}
+
+    def save_can(self, device, settings):
+        with self.db:
+            self.db.execute(
+                "INSERT OR REPLACE INTO can_settings VALUES(?,?)",
+                (device, self.seal(device + ":can", settings)),
+            )
 
     def preferences(self):
         return {

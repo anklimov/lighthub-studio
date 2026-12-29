@@ -69,6 +69,7 @@ export type Publication = {
   name: string
 }
 export type Context = {
+  can: CanView
   site_configured: boolean
   backups: Record<string, boolean>
   portal: string
@@ -78,6 +79,44 @@ export type Context = {
   mqtt: 'missing' | 'online' | 'offline'
   publications: Publication[]
   sync_failed: boolean
+}
+export type CanMaster = {
+  name: string
+  addr: number | null
+  bus: string
+  events: boolean
+  ota: boolean
+  used: number[]
+  problems: string[]
+}
+export type CanNode = {
+  mac: string
+  bus: string
+  name: string
+  id: number | null
+  scheme: string | null
+  owner: string | null
+  candidate: boolean
+  choices: string[]
+  sources: { device: string; age: number; known: boolean | null }[]
+  problems: string[]
+  state: 'unknown' | 'fresh' | 'stale'
+  age: number | null
+  uptime: number | null
+  waiting: boolean
+  confirmed: boolean
+  profile: { target?: number; mode?: 'app' | 'boot' | 'recovery'; ota_capable?: boolean; age?: number }
+}
+export type CanView = { masters: Record<string, CanMaster>; nodes: CanNode[] }
+export type CanPlan = {
+  mac: string
+  device: string
+  id: number
+  name: string
+  bus: string
+  etag: string
+  revision: number
+  project: string
 }
 export const checkDevice = (id: string) => api<Device>(`devices/${id}/check`, {})
 

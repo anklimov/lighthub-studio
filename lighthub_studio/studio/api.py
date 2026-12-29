@@ -4,6 +4,7 @@ import sqlite3
 from collections import defaultdict
 from contextlib import asynccontextmanager, suppress
 from pathlib import Path
+from time import monotonic
 from typing import Annotated, Literal
 
 from cryptography.exceptions import InvalidTag
@@ -15,6 +16,7 @@ from lighthub_core import StudioError
 from lighthub_core.broker import Broker
 from lighthub_core.channels import TEMPLATES, render
 from lighthub_core.controller import (
+    CAN_FIELDS,
     ControllerAccess,
     LoginRejected,
     Unreachable,
@@ -119,7 +121,19 @@ class Readopt(BaseModel):
     backup: bool | None = None
 
 
+class Bus(BaseModel):
+    bus: str = Field(max_length=48, pattern=r"^[\w .-]*$")
+
+
+class CanPlan(Bus):
+    device: str
+    mac: str = Field(pattern=r"^(?:[0-9A-F]{2}:){5}[0-9A-F]{2}$")
+    id: int = Field(ge=1, le=255, strict=True)
+    etag: str
+
+
 class Operation(Access):
+    can_plan: CanPlan | None = None
     confirm_clear: bool = False
     include_ram: bool = False
     confirmed: list[str] = Field(default_factory=list)
@@ -160,6 +174,7 @@ class Restore(Transfer):
 
 
 class Draft(BaseModel):
+    can_plan: CanPlan | None = None
     can_boards: dict[str, str] | None = Field(default=None, max_length=4096)
     confirmed: list[str] = Field(default_factory=list)
     base: int | None = Field(default=None, ge=1)
@@ -313,7 +328,9 @@ def create_app(path, options, dev=False):
     async def context():
         if store.publications():
             await asyncio.to_thread(ha.refresh_entities)
+        broker.refresh_profiles()
         return {
+            "can": broker.can.view(health),
             "dev": dev,
             "interfaces": [str(i) for i in network.interfaces],
             "mqtt": broker.status,
@@ -336,6 +353,12 @@ def create_app(path, options, dev=False):
     async def preference(data: Preference):
         store.prefer(data.action, data.backup)
 
+    @app.put("/api/v1/devices/{device}/can")
+    async def set_can_bus(device: str, data: Bus):
+        async with operations, device_lock(device):
+            broker.refresh_profiles()
+            broker.can.set_bus(device, data.bus.strip())
+
     @app.post("/api/v1/devices/{device}/check")
     async def check(device: str):
         async with device_lock(device), probes:
@@ -357,7 +380,7 @@ def create_app(path, options, dev=False):
                     )
                     if changed or any(
                         now.info.get(k) != last.info.get(k)
-                        for k in ("log", "network", "get", "save", "server", "uri")
+                        for k in ("log", "network", "get", "save", "server", "uri", *CAN_FIELDS)
                     ):
                         if changed:
                             snap = await access.read(attempts=3)
@@ -411,7 +434,13 @@ def create_app(path, options, dev=False):
 
     @app.get("/api/v1/projects/{pid}")
     async def read_project(pid: str, revision: int | None = None):
-        return projects.read(pid, revision)
+        project = projects.read(pid, revision)
+        if plan := project.get("can_plan"):
+            broker.refresh_profiles()
+            active = broker.can.masters.get(project["device"], {}).get("nodes", {})
+            if plan["mac"] in active or project["device"] != plan["device"]:
+                project.pop("can_plan")
+        return project
 
     @app.delete("/api/v1/projects/{pid}")
     async def delete_project(pid: str, revision: int):
@@ -448,6 +477,7 @@ def create_app(path, options, dev=False):
             data.annotations,
             data.confirmed,
             data.can_boards,
+            data.can_plan.model_dump() if data.can_plan else None,
         )
 
     @app.get("/api/v1/discovery")
@@ -580,14 +610,90 @@ def create_app(path, options, dev=False):
         async with operations, device_lock(device):
             if data.action == "clear" and not data.confirm_clear:
                 raise StudioError("Подтвердите очистку Flash и системных настроек.", 409)
+            if data.can_plan and (data.action != "deploy" or not data.apply or not data.backup):
+                raise StudioError("Для назначения CAN обязательны снимок, Push и load.", 409)
             row = store.get(device)
             try:
                 image = base64.b64decode(data.image, validate=True)
             except ValueError:
                 raise StudioError("Неверный формат образа.") from None
             data.backup = backup_enabled(data.action, data.backup)
+            changes = {}
+            started = None
+
+            async def before_push(info, doc):
+                nonlocal changes
+                broker.refresh_profiles()
+                can = broker.can
+                if not data.can_plan and not can.changes(device, doc):
+                    return
+                version = projects.read(data.project, data.revision)
+                saved = version.get("can_plan")
+                if (
+                    saved
+                    and saved["mac"] not in can.masters.get(device, {}).get("nodes", {})
+                    and (not data.can_plan or saved != data.can_plan.model_dump())
+                ):
+                    raise StudioError(
+                        "Откройте черновик с привязкой CAN и проверьте назначение.", 409
+                    )
+                if data.can_plan:
+                    if version["device"] != device:
+                        raise StudioError("Проект не привязан к выбранному мастеру.", 409)
+                    etag = info.get("etag")
+                    deployed = store.can_settings(device).get("deployed")
+                    if version.get("source_etag") != etag and deployed != [data.project, etag]:
+                        raise StudioError(
+                            "Проект не основан на активной ревизии. Сверьте его со снимком мастера и импортируйте актуальную конфигурацию.",
+                            409,
+                        )
+                if device in can.masters:
+                    peers = can.peers(device)
+                    for peer in peers:
+                        if peer == device:
+                            continue
+                        master = can.masters[peer]
+                        try:
+                            async with device_lock(peer):
+                                fresh = await session(store.get(peer)).read(info_only=True)
+                        except StudioError as exc:
+                            raise StudioError(
+                                f"Мастер {master['name']}: {exc.message}", 409
+                            ) from None
+                        if (
+                            master["problems"]
+                            or can.stale(peer)
+                            or any(
+                                fresh.info.get(k) != master["info"].get(k)
+                                for k in ("active", "etag", "saved_etag", "fw", "can_addr")
+                            )
+                        ):
+                            raise StudioError(f"Обновите снимок мастера {master['name']}.", 409)
+                    if len(peers) > 1:
+                        current = await access.read(info_only=True)
+                        if current.info != info:
+                            raise StudioError("Мастер изменился во время проверки шины CAN.", 409)
+                broker.refresh_profiles()
+                changes = can.validate(device, doc, info, data.can_plan)
+
+            def before_load():
+                nonlocal started
+                started = monotonic()
+
             async with connected(row, data) as access:
-                message = await maintain(store, projects, access, ha, data, image)
+                message = await maintain(
+                    store, projects, access, ha, data, image, before_push, before_load
+                )
+                if (
+                    data.apply
+                    and data.action in ("push", "deploy")
+                    and device in broker.can.masters
+                ):
+                    etag = store.snapshot(device).info["etag"]
+                    broker.can.applied(device, data.project, changes, etag, started)
+                    broker.refresh_profiles()
+                    if changes:
+                        message += " Привязка применена на мастере. Подтверждение узла — по новому lookup в панели CAN."
                 if access.default:
                     message += " Вход с заводским паролем. Смените его на карточке контроллера."
                 return {
