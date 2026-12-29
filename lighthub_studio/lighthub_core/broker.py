@@ -481,6 +481,13 @@ class Broker:
             channel = publication_id or uuid4().hex
             topic = f"{self.prefix}/{domain}/lh_{device['id']}/ch_{channel}/config"
             payload = discovery(device, channel, relay, name, template, subpath, state_topic)
+            settings = {
+                "template": template or relay["template"],
+                "subpath": subpath,
+                "state_topic": state_topic,
+            }
+            if relay.get("node"):
+                settings["node"] = relay["node"]
             self.store.queue(
                 device["id"],
                 relay["key"],
@@ -488,11 +495,7 @@ class Broker:
                 self.identity,
                 topic,
                 payload,
-                {
-                    "template": template or relay["template"],
-                    "subpath": subpath,
-                    "state_topic": state_topic,
-                },
+                settings,
             )
             await self.update_subscriptions()
             await self.deliver(self.store.publication(device["id"], channel))

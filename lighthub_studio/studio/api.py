@@ -21,7 +21,7 @@ from lighthub_core.controller import (
     ControllerAccess,
     LoginRejected,
     Unreachable,
-    channels,
+    all_channels,
     connection,
     decode,
     log_levels,
@@ -877,7 +877,7 @@ def create_app(path, options, dev=False, *, key_dir=None):
     def selected(device, data):
         snap = store.snapshot(device)
         config = snap.active_config()
-        channel = next((c for c in channels(config, snap.info) if c["key"] == data.key), None)
+        channel = next((c for c in all_channels(config, snap.info) if c["key"] == data.key), None)
         if not channel or store.get(device)["latest"] != data.snapshot:
             raise StudioError("Канал или снимок изменился. Обновите страницу.", 409)
         return channel, config

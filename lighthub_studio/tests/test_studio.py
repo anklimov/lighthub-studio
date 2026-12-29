@@ -6,7 +6,7 @@ import httpx
 import pytest
 from cryptography.exceptions import InvalidTag
 from lighthub_core import StudioError
-from lighthub_core.controller import ControllerAccess, Snapshot, capture, channels
+from lighthub_core.controller import ControllerAccess, Snapshot, all_channels, capture, channels
 from lighthub_core.network import Network
 from lighthub_core.store import Store
 from studio.api import create_app
@@ -245,3 +245,48 @@ def test_ingress_and_import(tmp_path, monkeypatch):
         assert calls == ["/"]
 
     asyncio.run(scenario())
+
+
+def test_remote_can_channel_verification_reads_active_ram(monkeypatch):
+    config = {
+        "mqtt": ["lamp", "broker"],
+        "items": {"desk": [6, 22]},
+        "can": {
+            "addr": 14,
+            "conf": {
+                "DE:48:4E:03:B3:DF": {
+                    "can": {"addr": 22, "name": "sonar"},
+                    "items": {"relay1": [[6, 1], 7]},
+                }
+            },
+        },
+    }
+    info = dict(INFO, build={"protected": [7]})
+    relay = next(c for c in all_channels(config, info) if c["key"] == "sonar/relay1")
+    seen = []
+
+    def board(request):
+        path = request.url.path
+        seen.append(path)
+        assert path != "/ram/sonar/relay1"
+        data = {
+            "/": httpx.Response(301, headers={"Location": f"/?mac={MAC}"}),
+            "/api/v1/info": httpx.Response(
+                200, stream=httpx.ByteStream(json.dumps(info).encode())
+            ),
+            "/ram/": httpx.Response(
+                200, stream=httpx.ByteStream(json.dumps(config).encode())
+            ),
+        }
+        return data[path]
+
+    async def scenario():
+        net = Network(request_gap_ms=0)
+        access = ControllerAccess(net, {"ip": IP, "port": 80, "mac": MAC}, {})
+        await access.read(verify_channel=(config, relay))
+        with pytest.raises(StudioError, match="Параметры канала"):
+            await access.read(verify_channel=(config, dict(relay, command="myhome/other/relay1")))
+
+    monkeypatch.setattr(httpx, "AsyncHTTPTransport", lambda **kw: httpx.MockTransport(board))
+    asyncio.run(scenario())
+    assert seen == ["/", "/api/v1/info", "/ram/", "/api/v1/info", "/", "/api/v1/info", "/ram/"]

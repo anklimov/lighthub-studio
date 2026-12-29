@@ -110,17 +110,19 @@ def emit_topics(value, topics, out):
                 yield from emit_topics(v, topics, out)
 
 
-def channels(config, info):
-    profile = mqtt_profile(config)
-    if not profile:
-        return []
-    prefix, out, broadcast = profile
-    result = []
+def _channel_list(
+    config, info, command_prefix, out, broadcast, availability, identity, *, protect=True, topics=None
+):
     build = info.get("build", {})
     if not isinstance(build, dict) or not isinstance(build.get("protected", []), list):
         return []
-    protected = build.get("protected", [])
-    for key, item in config.get("items", {}).items():
+    protected = build.get("protected", []) if protect else []
+    topics = topics if isinstance(topics, dict) else config.get("topics", {})
+    items = config.get("items", {})
+    if not isinstance(items, dict):
+        return []
+    result = []
+    for key, item in items.items():
         if not segment(key) or not isinstance(item, list) or not item:
             continue
         typ = driver(item)
@@ -130,11 +132,11 @@ def channels(config, info):
         if typ == 6 and (
             not pin
             or abs(pin) in protected
-            or abs(pin) == info.get("cs")
-            or abs(pin) > (78 if info["mpu"] == "due" else 255)
+            or (protect and abs(pin) == info.get("cs"))
+            or abs(pin) > (78 if protect and info.get("mpu") == "due" else 255)
         ):
             continue
-        command = f"{prefix}/{key}"
+        command = f"{command_prefix}/{key}"
         state = f"{out}/{key}"
         if max(len(command), len(state + "/cmd")) >= 64:
             continue
@@ -147,13 +149,101 @@ def channels(config, info):
                 "broadcast": broadcast,
                 "command": command,
                 "state": state,
-                "emits": list(dict.fromkeys(emit_topics(item[1], config.get("topics", {}), out)))
+                "emits": list(dict.fromkeys(emit_topics(item[1], topics, out)))
                 if len(item) > 1
                 else [],
-                "availability": prefix + "/$state",
-                "identity": prefix + "/$info",
+                "availability": availability,
+                "identity": identity,
             }
         )
+    return result
+
+
+def channels(config, info):
+    profile = mqtt_profile(config)
+    if not profile:
+        return []
+    prefix, out, broadcast = profile
+    return _channel_list(
+        config,
+        info,
+        prefix,
+        out,
+        broadcast,
+        prefix + "/$state",
+        prefix + "/$info",
+    )
+
+
+def _can_key(value):
+    if not isinstance(value, str):
+        return None
+    raw = value.replace(":", "").replace("-", "").upper()
+    if not re.fullmatch(r"[0-9A-F]{12}", raw):
+        return None
+    return ":".join(raw[i : i + 2] for i in range(0, 12, 2))
+
+
+def node_channels(config, info):
+    """Channels of active CAN nodes, routed through the master MQTT gateway."""
+    profile = mqtt_profile(config)
+    if not profile:
+        return {}
+    prefix, out, broadcast = profile
+    topics = config.get("topics")
+    root = topics.get("root", "myhome") if isinstance(topics, dict) else "myhome"
+    master_name = prefix.split("/", 1)[1].lower() if "/" in prefix else ""
+    can = config.get("can")
+    conf = can.get("conf") if isinstance(can, dict) else None
+    if not isinstance(conf, dict):
+        return {}
+    result = {}
+    names = set()
+    for original, child in conf.items():
+        if not isinstance(child, dict):
+            continue
+        mac = _can_key(original)
+        opts = child.get("can")
+        if not mac or mac in result or not isinstance(opts, dict):
+            continue
+        name, addr = opts.get("name"), opts.get("addr")
+        if (
+            not isinstance(name, str)
+            or not segment(name)
+            or name.lower() == master_name
+            or name.lower() in names
+            or type(addr) is not int
+            or not 1 <= addr <= 255
+        ):
+            continue
+        names.add(name.lower())
+        # Remote nodes have no master's protected pins/CS/MPU limits.
+        remote_info = {"mpu": "stm32", "cs": None, "build": {"protected": []}}
+        channels_list = _channel_list(
+            child,
+            remote_info,
+            f"{root}/{name}",
+            out,
+            broadcast,
+            prefix + "/$state",
+            prefix + "/$info",
+            protect=False,
+            topics=topics if isinstance(topics, dict) else {},
+        )
+        node = {"mac": mac, "name": name, "addr": addr}
+        for channel in channels_list:
+            item_key = channel["key"]
+            channel["item"] = item_key
+            channel["key"] = f"{name}/{item_key}"
+            channel["node"] = node
+        result[mac] = channels_list
+    return result
+
+
+def all_channels(config, info):
+    result = channels(config, info)
+    for channels_list in node_channels(config, info).values():
+        result.extend(channels_list)
     return result
 
 
@@ -361,20 +451,32 @@ async def capture(
 
         before = await info()
         if verify_channel is not None:
-            # /ram/<name> serializes only one driver, unlike /ram/ (whole tree).
             config, expected = verify_channel
             key = expected["key"]
-            if not before["active"] or not segment(key) or key in (".", ".."):
+            if not before["active"]:
                 raise StudioError("Канал недоступен. Обновите снимок.", 409)
-            raw = await read("/ram/" + key)
-            try:
-                item = json.loads(raw, object_pairs_hook=unique)
-            except (ValueError, RecursionError):
-                raise StudioError("Не удалось прочитать канал контроллера.", 502) from None
-            if not isinstance(item, list) or channels({**config, "items": {key: item}}, before) != [
-                expected
-            ]:
-                raise StudioError("Параметры канала изменились. Обновите снимок.", 409)
+            if expected.get("node"):
+                # Remote node channels live in can.conf of the active tree.
+                raw = await read("/ram/")
+                try:
+                    live = decode(raw.decode("utf-8-sig"))
+                except (UnicodeError, StudioError):
+                    raise StudioError("Не удалось прочитать канал контроллера.", 502) from None
+                if next((c for c in all_channels(live, before) if c["key"] == key), None) != expected:
+                    raise StudioError("Параметры канала изменились. Обновите снимок.", 409)
+            else:
+                # /ram/<name> serializes only one driver, unlike /ram/ (whole tree).
+                if not segment(key) or key in (".", ".."):
+                    raise StudioError("Канал недоступен. Обновите снимок.", 409)
+                raw = await read("/ram/" + key)
+                try:
+                    item = json.loads(raw, object_pairs_hook=unique)
+                except (ValueError, RecursionError):
+                    raise StudioError("Не удалось прочитать канал контроллера.", 502) from None
+                if not isinstance(item, list) or channels(
+                    {**config, "items": {key: item}}, before
+                ) != [expected]:
+                    raise StudioError("Параметры канала изменились. Обновите снимок.", 409)
             if before != await info():
                 raise ReadingChanged("При проверке канала изменилась конфигурация.", 409)
             return Snapshot(before, None, None)

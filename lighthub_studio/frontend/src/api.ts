@@ -26,6 +26,8 @@ export type Channel = Omit<Relay, 'pin'> & {
   type: number
   template: string
   emits: string[]
+  item?: string
+  node?: { mac: string; name: string; addr: number }
 }
 export type Device = Candidate & {
   id: string
@@ -57,7 +59,12 @@ export type Device = Candidate & {
 }
 export type Publication = {
   id: string
-  settings?: { template: string; subpath: string; state_topic: string }
+  settings?: {
+    template: string
+    subpath: string
+    state_topic: string
+    node?: { mac: string; name: string; addr: number }
+  }
   state_topic?: string
   entity?: string
   device: string
@@ -108,6 +115,7 @@ export type CanNode = {
   state: 'unknown' | 'fresh' | 'stale'
   age: number | null
   uptime: number | null
+  freeheap: number | null
   waiting: boolean
   confirmed: boolean
   profile: { target?: number; mode?: 'app' | 'boot' | 'recovery'; ota_capable?: boolean; age?: number }

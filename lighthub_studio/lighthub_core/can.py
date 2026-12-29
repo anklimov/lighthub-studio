@@ -67,7 +67,15 @@ def event(payload):
                 return None
             result.update({k: msg[k] for k in extra})
         return result
-    if not integer(addr) or extra.intersection(msg) or ("uptime" in msg) == ("status" in msg):
+    if not integer(addr) or extra.intersection(msg):
+        return None
+    if "freeheap" in msg:
+        if "uptime" in msg or "status" in msg:
+            return None
+        return {"id": addr, "freeheap": msg["freeheap"]} if integer(
+            msg["freeheap"], 0, 0xFFFFFFFF
+        ) else None
+    if ("uptime" in msg) == ("status" in msg):
         return None
     if integer(msg.get("uptime"), 0, 0xFFFFFFFF):
         return {"id": addr, "uptime": msg["uptime"]}
@@ -654,7 +662,7 @@ class CanRegistry:
                 for d in peers:
                     problems.extend(f"{masters[d]['name']}: {p}" for p in masters[d]["problems"])
             connected = any(self.available(d, now) for d in peers)
-            latest = max(metrics.values(), key=lambda x: x.get("uptime_at", -1), default={})
+            latest = max(metrics.values(), key=lambda x: x.get("at", -1), default={})
             timeout = max(90, 3 * latest.get("period", 0))
             state = (
                 "unknown"
@@ -684,6 +692,7 @@ class CanRegistry:
                     "profile": profile,
                     "age": age,
                     "uptime": latest.get("uptime"),
+                    "freeheap": latest.get("freeheap"),
                     "state": state,
                     "waiting": bool(active and pending == [addr, m["info"].get("etag")]),
                     "sources": [

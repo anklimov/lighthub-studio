@@ -255,7 +255,7 @@ class Store:
         return [self._summary(r["id"], r["created"], r["summary"]) for r in rows]
 
     def devices(self, device=None):
-        from .controller import channel_counts, channels, log_levels
+        from .controller import all_channels, channel_counts, log_levels
 
         rows = self.db.execute(
             """SELECT d.id, mac, name, ip, port, auth IS NOT NULL AS remembered, latest, created,
@@ -273,7 +273,7 @@ class Store:
                 dict(
                     {k: row[k] for k in ("id", "mac", "name", "ip", "port", "remembered")},
                     snapshot=self._summary(row["latest"], row["created"], row["summary"], snap),
-                    channels=channels(config, snap.info),
+                    channels=all_channels(config, snap.info),
                     types=channel_counts(config),
                     log=log_levels(snap.info),
                     syslog_port=(syslog[1] if len(syslog) > 1 and type(syslog[1]) is int else 514)

@@ -1,4 +1,4 @@
-# LightHub Studio 1.4.3
+# LightHub Studio 1.5.0
 
 Приложение Home Assistant для настройки контроллеров [LightHub](https://github.com/anklimov/lighthub). Откройте логику на схеме или в JSON, сохраните версию проекта, проверьте запись на плату и добавьте нужные каналы в Home Assistant через MQTT Discovery.
 

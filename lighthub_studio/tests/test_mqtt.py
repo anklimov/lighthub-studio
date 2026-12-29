@@ -140,6 +140,9 @@ def test_can_event_contract():
         b'{"id":0,"status":1}',
         b'{"id":1,"status":0}',
         b'{"id":21,"status":3,"known":false}',
+        b'{"id":21,"freeheap":1,"uptime":2}',
+        b'{"id":21,"freeheap":-1}',
+        b'{"id":21,"freeheap":4294967296}',
         b'{"mac":"0200000000a1","known":false,"id":12}',
         b'{"mac":"0200000000a1","known":1}',
         b'{"mac":"0200000000a1","known":true,"target":2}',
@@ -300,7 +303,10 @@ def test_can_node_period_and_observer_loss(tmp_path, monkeypatch):
     f.save(1, {NODE: 21})
     for uptime in (0, 60, 120):
         f.send(f.a, {"id": 21, "uptime": uptime})
+        if uptime == 120:
+            f.send(f.a, {"id": 21, "freeheap": 12345})
         f.now += 60
+    assert f.nodes()[0]["uptime"] == 120 and f.nodes()[0]["freeheap"] == 12345
     f.now += 40
     f.send(f.a, 999, "stats/uptime")
     assert f.nodes()[0]["state"] == "fresh"
@@ -533,5 +539,86 @@ def test_discovery_lifecycle(tmp_path):
                 await runner
             store.db.close()
             await server.shutdown()
+
+    asyncio.run(scenario())
+
+
+def test_can_channel_discovery_uses_master_gateway(tmp_path):
+    async def scenario():
+        store = Store(tmp_path)
+        info = {
+            "mac": "DE0102030405",
+            "mpu": "due",
+            "fw": "test",
+            "api": 1,
+            "active": 1,
+            "busy": 0,
+            "etag": "v1",
+            "saved_etag": "v1",
+            "stored": "present",
+            "build": {"protected": [7]},
+        }
+        config = {
+            "mqtt": ["edem", "broker"],
+            "topics": {"root": "myhome"},
+            "items": {"desk": [6, 22]},
+            "can": {
+                "addr": 14,
+                "conf": {
+                    "DE:48:4E:03:B3:DF": {
+                        "can": {"addr": 22, "name": "sonar"},
+                        "items": {"relay1": [[6, 1], 7], "th": [14, []]},
+                    }
+                },
+            },
+        }
+        device_id = store.save(
+            Snapshot(info, None, json.dumps(config).encode()), "Master", "192.0.2.1", 80
+        )
+        device = store.get(device_id)
+        card = store.devices()[0]
+        relay = next(c for c in card["channels"] if c["key"] == "sonar/relay1")
+        assert relay["item"] == "relay1"
+        assert relay["node"] == {"mac": "DE:48:4E:03:B3:DF", "name": "sonar", "addr": 22}
+        assert relay["command"] == "myhome/sonar/relay1"
+        assert relay["state"] == "myhome/s_out/relay1"
+        assert relay["availability"] == "myhome/edem/$state"
+        assert relay["identity"] == "myhome/edem/$info"
+        assert relay["pin"] == 7  # master's protected pins do not hide the remote pin
+        assert [c["key"] for c in card["channels"]] == ["desk", "sonar/relay1", "sonar/th"]
+
+        broker = Broker(store, {"mqtt_host": "host"})
+        published = []
+
+        class Client:
+            async def subscribe(self, topic):
+                pass
+
+            async def unsubscribe(self, topic):
+                pass
+
+            async def publish(self, topic, payload, qos=0, retain=False):
+                published.append((topic, payload, retain))
+
+        async def verify(relay, summary):
+            pass
+
+        broker.client = Client()
+        broker.verify = verify
+        await broker.publish(device, store.snapshot(device_id).summary(), relay, "Relay")
+        topic, payload, retain = published[-1]
+        assert topic.startswith("homeassistant/light/lh_") and topic.endswith("/config")
+        assert retain is True
+        data = json.loads(payload)
+        assert data["command_topic"] == "myhome/sonar/relay1"
+        assert data["state_topic"] == "myhome/s_out/relay1"
+        assert data["availability_topic"] == "myhome/edem/$state"
+        view = broker.view()[0]
+        assert view["key"] == "sonar/relay1"
+        assert view["settings"]["node"] == {
+            "mac": "DE:48:4E:03:B3:DF",
+            "name": "sonar",
+            "addr": 22,
+        }
 
     asyncio.run(scenario())

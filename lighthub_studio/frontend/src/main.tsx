@@ -71,7 +71,7 @@ type Modal =
       project?: Summary
       offer?: { default: boolean; mqtt: boolean; auth: object; project?: string; message: string }
     }
-  | { kind: 'publish'; device: Device; pub?: Publication; labels: Record<string, string> }
+  | { kind: 'publish'; device: Device; pub?: Publication; labels: Record<string, string>; channel?: string }
   | { kind: 'remove'; device: Device; pub: Publication }
 
 const mqttLabel = { missing: 'Не настроен', offline: 'Нет связи', online: 'Подключён' }
@@ -168,7 +168,9 @@ function Dialog({
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const [channel, setChannel] = useState(
-    modal.kind === 'publish' ? modal.pub?.key || modal.device.channels[0]?.key : '',
+    modal.kind === 'publish'
+      ? modal.pub?.key || modal.channel || modal.device.channels[0]?.key
+      : '',
   )
   const [source, setSource] = useState('')
   const [canPublish, setCanPublish] = useState(false)
@@ -403,7 +405,7 @@ function Dialog({
     body = (
       <>
         <dl>
-          <dt>Studio 1.4.3</dt>
+          <dt>Studio 1.5.0</dt>
           <dd>{ctx?.dev ? 'Локальный запуск' : 'HA Ingress'}</dd>
           <dt>Интерфейс</dt>
           <dd>{ctx?.interfaces.join(', ') || 'не найден'}</dd>
@@ -432,11 +434,17 @@ function Dialog({
   } else if (modal.kind === 'publish') {
     const { device } = modal
     const existing = modal.pub
+    const selectedChannel = device.channels.find((c) => c.key === channel)
     title = existing ? 'Изменить публикацию' : 'Опубликовать канал'
     action = ctx?.mqtt === 'online' ? 'Опубликовать' : ''
     body = (
       <>
-        <p>{device.name} · MQTT Discovery</p>
+        <p>
+          {device.name} · MQTT Discovery
+          {selectedChannel?.node
+            ? ` · LightSpot ${selectedChannel.node.name || selectedChannel.node.mac} через мастер`
+            : ''}
+        </p>
         <label>
           Канал
           <select
@@ -601,6 +609,7 @@ function App() {
     kind: 'operate' | 'publish' | 'password' | 'check',
     project?: Summary,
     pub?: Publication,
+    channel?: string,
   ) {
     if (checking) return
     setChecking(d.id)
@@ -618,18 +627,28 @@ function App() {
           : []
         const board = boards && draft ? boardOf(boards, draft.board) : undefined
         const labels = Object.fromEntries(
-          device.channels.map((r) => [
-            r.key,
-            [
-              [r.key, draft?.annotations['item:' + r.key]].filter(Boolean).join(' '),
-              drivers[r.type] || `тип ${r.type}`,
-              r.pin != null ? pinName(board, r.pin) : '',
+          device.channels.map((r) => {
+            const nodeBoard =
+              r.node && boards && draft
+                ? boardOf(boards, draft.can_boards[r.node.mac] ?? null)
+                : board
+            const annotation = r.node
+              ? draft?.annotations[`can:${r.node.mac}:item:${r.item ?? r.key}`]
+              : draft?.annotations['item:' + r.key]
+            return [
+              r.key,
+              [
+                r.node?.name ? `${r.node.name} · ` : '',
+                [r.item ?? r.key, annotation].filter(Boolean).join(' '),
+                drivers[r.type] || `тип ${r.type}`,
+                r.pin != null ? pinName(nodeBoard, r.pin) : '',
+              ]
+                .filter(Boolean)
+                .join(' · '),
             ]
-              .filter(Boolean)
-              .join(' · '),
-          ]),
+          }),
         )
-        setModal({ kind, device, labels, pub })
+        setModal({ kind, device, labels, pub, channel })
       } else if (kind === 'password') {
         if (device.health?.state !== 'factory') {
           setNotice(device.health?.detail || 'Обновите карточку контроллера.')
@@ -1195,15 +1214,21 @@ function App() {
             <div className="grid">
               {nodes.map((n) => {
                 const project = projects.find((p) => p.device === n.owner && n.owner)
+                const master = devices.find((d) => d.id === n.owner)
                 return (
                   <NodeCard
                     key={JSON.stringify([n.bus, n.mac])}
                     node={n}
                     can={can}
-                    device={devices.find((d) => d.id === n.owner)}
+                    device={master}
                     refresh={refresh}
                     open={
                       project ? () => setEdit({ id: project.id, scheme: n.scheme ?? undefined }) : undefined
+                    }
+                    onPublish={
+                      master && project && n.active
+                        ? (channel) => active(master, 'publish', project, undefined, channel)
+                        : undefined
                     }
                   />
                 )

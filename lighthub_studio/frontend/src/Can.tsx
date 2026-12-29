@@ -1,5 +1,5 @@
 import { useState, useRef, useEffect } from 'react'
-import { Cable, GitFork, Radio, X } from 'lucide-react'
+import { Cable, GitFork, Home, Radio, X } from 'lucide-react'
 import { api, type CanMaster, type CanNode, type CanView, type CanPlan, type Device } from './api'
 import type { Summary } from './projects'
 import { NodeService, PackagePicker } from './CanService'
@@ -82,15 +82,18 @@ export function NodeCard({
   open,
   device,
   refresh,
+  onPublish,
 }: {
   node: CanNode
   can: CanView
   open?: () => void
   device?: Device
   refresh?: () => Promise<unknown>
+  onPublish?: (channel: string) => void
 }) {
   const p = n.profile
   const owner = n.owner && can.masters[n.owner]
+  const channels = device?.channels.filter((c) => c.node?.mac === n.mac) ?? []
   const model = p.target === 1 ? 'LightSpot F103RB' : p.target ? `Цель ${p.target}` : 'Узел CAN'
   return (
     <article className="can-card">
@@ -115,6 +118,11 @@ export function NodeCard({
       {n.uptime != null && (
         <div>
           Uptime: {age(n.uptime)} · {n.uptime} с
+        </div>
+      )}
+      {n.freeheap != null && (
+        <div>
+          Свободно RAM: <strong>{n.freeheap.toLocaleString('ru-RU')} Б</strong>
         </div>
       )}
       <small className={p.mode === 'recovery' ? 'can-alert' : ''}>
@@ -161,6 +169,12 @@ export function NodeCard({
           device={device}
           refresh={refresh}
         />
+      )}
+      {owner && n.active && channels.length > 0 && onPublish && (
+        <button className="secondary" onClick={() => onPublish(channels[0].key)}>
+          <Home />
+          Опубликовать канал · {channels.length}
+        </button>
       )}
       {open ? (
         <button className={n.candidate ? '' : 'secondary'} onClick={open}>
