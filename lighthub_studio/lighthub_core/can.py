@@ -6,6 +6,7 @@ from time import monotonic
 
 from . import StudioError
 from .controller import decode
+from .lhfw import MAX_CAPACITY
 
 
 def integer(n, low=1, high=255):
@@ -34,7 +35,7 @@ def event(payload):
             and integer(msg.get("id"))
             and msg.get("stage")
             in ("entering", "manifest", "writing", "verifying", "trial", "done", "failed")
-            and integer(msg.get("verified_bytes"), 0, 107520)
+            and integer(msg.get("verified_bytes"), 0, MAX_CAPACITY)
             and not {
                 "mac",
                 "known",

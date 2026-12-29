@@ -13,7 +13,7 @@ from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec, utils
 from lighthub_core import StudioError, lhfw
 from lighthub_core.broker import Broker
-from lighthub_core.can_ota import UploadBody
+from lighthub_core.can_ota import Gateway, UploadBody
 from lighthub_core.controller import Snapshot
 from lighthub_core.network import Network
 from lighthub_core.store import Store
@@ -164,7 +164,10 @@ def test_can_keys_upload_without_host_login(tmp_path):
     asyncio.run(scenario())
 
 
-@pytest.mark.parametrize("size,total", [(1025, 1193), (90804, 91320), (107520, 108100)])
+@pytest.mark.parametrize(
+    "size,total",
+    [(1025, 1193), (90804, 91320), (107520, 108100), (490496, 492572)],
+)
 def test_validate_lhfw(tmp_path, size, total):
     blob, image_id, _ = make_package(tmp_path, size)
     assert len(blob) == total
@@ -178,9 +181,111 @@ def test_validate_lhfw(tmp_path, size, total):
         corrupt[pos] ^= 1
         with pytest.raises(StudioError):
             lhfw.package(encode(corrupt), tmp_path)
-    for invalid in (blob[:-1], blob + b"x", make_package(tmp_path, pc=0x08000009)[0]):
+    for invalid in (
+        blob[:-1],
+        blob + b"x",
+        make_package(tmp_path, pc=0x08000009)[0],
+        make_package(tmp_path, size=490497)[0],
+    ):
         with pytest.raises(StudioError):
             lhfw.package(encode(invalid), tmp_path)
+
+
+def test_full_image_enters_boot_before_capacity_check(monkeypatch):
+    from contextlib import asynccontextmanager
+
+    async def check(boot_max, expected_error):
+        gateway = Gateway(None, MAC, 21, "a", lambda: 14)
+        nodes = [
+            dict(
+                NODE,
+                mode="app",
+                max=107520,
+                fw="old",
+                image_id="a" * 64,
+                confirmed=True,
+            ),
+            dict(NODE, mode="boot", max=boot_max),
+        ]
+
+        @asynccontextmanager
+        async def verified(*args, **kwargs):
+            yield None
+
+        gateway.verified = verified
+
+        async def node(client):
+            return nodes.pop(0)
+
+        gateway.node = node
+        authorized = []
+        uploaded = []
+
+        async def authorize(client, job, operator, session, manifest=None):
+            authorized.append(manifest is not None)
+
+        async def upload(client, job, blob, operator, sid):
+            uploaded.append(job.image["length"])
+
+        gateway.authorize = authorize
+        gateway.upload = upload
+        job = SimpleNamespace(
+            job="0123456789abcdef",
+            image={"length": 162904, "image_id": "b" * 64},
+            stage="",
+            reported="",
+            updated=None,
+        )
+        if expected_error:
+            with pytest.raises(StudioError):
+                await gateway.install(job, b"blob", None, "a" * 64)
+            assert authorized == [False] and not uploaded
+        else:
+            await gateway.install(job, b"blob", None, "a" * 64)
+            assert authorized == [False] and uploaded == [162904]
+
+    async def scenario():
+        original = asyncio.sleep
+
+        async def no_sleep(delay):
+            await original(0)
+
+        monkeypatch.setattr("lighthub_core.can_ota.asyncio.sleep", no_sleep)
+        await check(490496, False)
+        await check(107520, True)
+
+    asyncio.run(scenario())
+
+
+def test_node_capacity_profiles():
+    async def check(capacity, valid=True):
+        gateway = Gateway(None, MAC, 21, "a", lambda: 14)
+        node = dict(
+            NODE,
+            max=capacity,
+            mode="app",
+            fw="release",
+            image_id="a" * 64,
+            confirmed=True,
+        )
+
+        async def request(client, path):
+            return node
+
+        gateway.request = request
+        if valid:
+            assert (await gateway.node(None))["max"] == capacity
+        else:
+            with pytest.raises(StudioError):
+                await gateway.node(None)
+
+    async def scenario():
+        await check(107520)
+        await check(490496)
+        for capacity in (107519, 490497, 111616 * 1024):
+            await check(capacity, False)
+
+    asyncio.run(scenario())
 
 
 class Board:

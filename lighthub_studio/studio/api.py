@@ -140,7 +140,7 @@ class CanTarget(Bus, Access):
 
 
 class CanFile(BaseModel):
-    image: str = Field(max_length=144136)
+    image: str = Field(max_length=656764)
 
 
 class CanKeys(BaseModel):

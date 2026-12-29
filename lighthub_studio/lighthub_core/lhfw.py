@@ -14,7 +14,8 @@ from cryptography.hazmat.primitives.asymmetric import ec, utils
 
 from . import StudioError
 
-BASE, CAPACITY, PAGE = 0x08003400, 107520, 1024
+BASE, CAPACITY, MAX_CAPACITY, PAGE = 0x08003400, 107520, 490496, 1024
+MAX_FILE = 160 + MAX_CAPACITY + 4 * ((MAX_CAPACITY + PAGE - 1) // PAGE)
 HEADER = struct.Struct("<4sBBHHHHHIII32s36s")
 PROFILE = (b"LHFW", 1, 1, 160, 1, 1, 1, 1, BASE)
 ECDSA = ec.ECDSA(hashes.SHA256())
@@ -161,13 +162,13 @@ def package(encoded, directory):
         blob = base64.b64decode(encoded, validate=True)
     except ValueError:
         raise StudioError("Неверная кодировка файла LHFW.") from None
-    if not 172 <= len(blob) <= 108100:
+    if not 172 <= len(blob) <= MAX_FILE:
         raise StudioError("Неверный размер файла LHFW.")
     fields = HEADER.unpack_from(blob)
     size, page, digest, name = fields[9:]
     if fields[:9] != PROFILE or page != PAGE or not re.fullmatch(rb"[ -~]{1,35}\0+", name):
         raise StudioError("Требуется подписанный LHFW v1 для LightSpot F103RB, разметка 1, ключ 1.")
-    if not 8 <= size <= CAPACITY or len(blob) != 160 + size + 4 * ((size + PAGE - 1) // PAGE):
+    if not 8 <= size <= MAX_CAPACITY or len(blob) != 160 + size + 4 * ((size + PAGE - 1) // PAGE):
         raise StudioError("Размер LHFW не совпадает с манифестом или слотом приложения.")
     sha = hashlib.sha256()
     for pos in range(160, len(blob), PAGE + 4):

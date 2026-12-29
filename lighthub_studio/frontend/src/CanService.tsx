@@ -167,8 +167,8 @@ export function PackagePicker({ select }: { select?: (value: string) => void }) 
             if (!file) return
             setBusy(true)
             try {
-              if (!/\.lhfw$/i.test(file.name) || file.size > 108100)
-                throw Error('Выберите файл .lhfw до 108 100 байт.')
+              if (!/\.lhfw$/i.test(file.name) || file.size > 492572)
+                throw Error('Выберите файл .lhfw до 492 572 байт.')
               const encoded = await encodeFile(file)
               setImage(await api<CanImage>('can/package', { image: encoded }))
               select?.(encoded)

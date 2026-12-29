@@ -191,14 +191,16 @@ class Gateway:
             "target": 1,
             "layout": 1,
             "base": lhfw.BASE,
-            "max": lhfw.CAPACITY,
             "page_size": lhfw.PAGE,
         }
+        capacity = node.get("max")
         image, fw = node.get("image_id"), node.get("fw")
         if (
             node.get("mac") != self.mac
             or node.get("mode") not in ("app", "boot", "recovery")
             or any(not integer(node.get(k), v, v) for k, v in expected.items())
+            or not integer(capacity, lhfw.CAPACITY, lhfw.MAX_CAPACITY)
+            or capacity % lhfw.PAGE
             or not integer(node.get("boot"), 1, 65535)
             or type(node.get("confirmed")) is not bool
             or (node.get("reason") is not None and not isinstance(node["reason"], str))
@@ -218,7 +220,7 @@ class Gateway:
         return {
             key: node.get(key)
             for key in (*expected, "mac", "mode", "boot", "fw", "image_id", "confirmed", "reason")
-        }
+        } | {"max": capacity}
 
     async def inspect(self):
         async with self.verified() as client:
@@ -257,7 +259,12 @@ class Gateway:
                 if node["image_id"] != current:
                     raise StudioError("Образ узла изменился. Повторите проверку.", 409)
                 if node["mode"] != "app":
+                    if job.image["length"] > node["max"]:
+                        raise StudioError("Образ больше слота приложения этого узла.", 409)
                     return await self.upload(client, job, blob, operator, sid)
+                # An older application may report the old fixed capacity even
+                # though the installed bootloader has a larger slot. Enter
+                # boot first and check the slot reported by the bootloader.
                 await self.authorize(client, job, operator, sid.to_bytes(2, "little"))
         except Unreachable:
             if job.stage != "entering":
@@ -274,6 +281,8 @@ class Gateway:
                         raise
                     continue
                 if node["mode"] != "app":
+                    if job.image["length"] > node["max"]:
+                        raise StudioError("Образ больше слота приложения этого узла.", 409)
                     next_sid = (sid + secrets.randbelow(65534)) % 65535 + 1
                     return await self.upload(client, job, blob, operator, next_sid)
             raise StudioError("Переход в загрузчик не подтверждён.", 504)
