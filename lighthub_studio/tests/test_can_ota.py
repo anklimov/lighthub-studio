@@ -13,6 +13,7 @@ from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec, utils
 from lighthub_core import StudioError, lhfw
 from lighthub_core.broker import Broker
+from lighthub_core.can_ota import UploadBody
 from lighthub_core.controller import Snapshot
 from lighthub_core.network import Network
 from lighthub_core.store import Store
@@ -57,6 +58,20 @@ NODE = {
 
 def encode(blob):
     return base64.b64encode(blob).decode()
+
+
+def test_upload_body_is_single_http_request_with_bounded_chunks():
+    blob = bytes(range(256)) * 9
+    chunks = []
+
+    async def collect():
+        async for chunk in UploadBody(blob):
+            chunks.append(chunk)
+
+    asyncio.run(collect())
+    assert b"".join(chunks) == blob
+    assert all(0 < len(chunk) <= 1024 for chunk in chunks)
+    assert len(chunks) == 3
 
 
 def make_package(path, size=90804, pc=0x08003409):
@@ -183,6 +198,8 @@ class Board:
         self.received = asyncio.Event()
         self.respond = asyncio.Event()
         self.errors = []
+        self.uploaded = False
+        self.busy_rechecks = 0
 
     async def serve(self, reader, writer):
         try:
@@ -201,7 +218,17 @@ class Board:
             status = 200
             if method == "GET":
                 assert path in ("/api/v1/info", "/api/v1/can/node/" + SHORT)
-                data = self.info if path.endswith("info") else self.node
+                if (
+                    self.scenario == "busy_recheck"
+                    and self.uploaded
+                    and path.endswith("node/" + SHORT)
+                    and not self.busy_rechecks
+                ):
+                    self.busy_rechecks = 1
+                    status = 409
+                    data = {"error": "busy"}
+                else:
+                    data = self.info if path.endswith("info") else self.node
             elif path == "/command/can":
                 assert await reader.readexactly(int(headers["content-length"])) == b"get 21\n"
                 data = {}
@@ -251,9 +278,10 @@ class Board:
                         body.extend(await reader.readexactly(min(1024, size - len(body))))
                         await asyncio.sleep(0.001)
                     assert bytes(body) == self.blob
+                    self.uploaded = True
                     self.received.set()
                     await self.respond.wait()
-                    if self.scenario in ("lost", "cancel", "recovery"):
+                    if self.scenario in ("lost", "cancel", "recovery", "busy_recheck"):
                         if self.scenario == "lost":
                             self.node.update(
                                 mode="app", image_id=self.digest, fw="release", confirmed=True
@@ -281,7 +309,7 @@ class Board:
 
 
 @pytest.mark.parametrize(
-    "scenario", ["app", "lost", "recovery", "cancel", "wrong_action", "mismatch"]
+    "scenario", ["app", "lost", "recovery", "cancel", "wrong_action", "mismatch", "busy_recheck"]
 )
 def test_studio_can_job(tmp_path, monkeypatch, scenario):
     board = Board(tmp_path, scenario)
@@ -403,12 +431,16 @@ def test_studio_can_job(tmp_path, monkeypatch, scenario):
                 "cancel": "recovery",
                 "recovery": "recovery",
                 "mismatch": "unknown",
+                "busy_recheck": "recovery",
             }.get(scenario, "done")
             assert result["stage"] == expected, result
             assert len(board.sessions) == (2 if scenario == "app" else 1)
             assert sum("/can/ota/" in p for p in board.paths) == (scenario != "wrong_action")
             if scenario in ("lost", "cancel", "recovery"):
                 assert board.paths[-4:] == ["/", "/api/v1/info", "/", "/api/v1/can/node/" + SHORT]
+            if scenario == "busy_recheck":
+                assert board.busy_rechecks == 1
+                assert board.paths.count("/api/v1/can/node/" + SHORT) >= 2
             if scenario == "wrong_action":
                 assert not any("/proof/" in p for p in board.paths)
 

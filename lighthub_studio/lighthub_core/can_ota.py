@@ -39,6 +39,18 @@ class InvalidReply(StudioError):
     pass
 
 
+class UploadBody:
+    """Keep write timeout as a stall timeout rather than a total upload limit."""
+
+    def __init__(self, blob, chunk=1024):
+        self.blob = blob
+        self.chunk = chunk
+
+    async def __aiter__(self):
+        for offset in range(0, len(self.blob), self.chunk):
+            yield self.blob[offset : offset + self.chunk]
+
+
 @dataclass
 class Job:
     device: str
@@ -134,7 +146,14 @@ class Gateway:
         if body is not None:
             kwargs.update(content=body, headers={"Content-Type": "application/octet-stream"})
         if upload:
-            kwargs["timeout"] = httpx.Timeout(8, write=60, read=900)
+            kwargs.update(
+                content=UploadBody(body),
+                headers={
+                    "Content-Type": "application/octet-stream",
+                    "Content-Length": str(len(body)),
+                },
+                timeout=httpx.Timeout(8, write=60, read=900),
+            )
         method = "GET" if body is None else "POST"
         async with self.access.network.request(client, method, path, **kwargs) as response:
             status = response.status_code
@@ -251,7 +270,7 @@ class Gateway:
                 try:
                     node = await self.node(client)
                 except MasterError as exc:
-                    if exc.status not in (503, 504):
+                    if exc.status not in (409, 503, 504):
                         raise
                     continue
                 if node["mode"] != "app":
@@ -293,10 +312,22 @@ class Gateway:
             job.finish("done", "Установка подтверждена мастером.")
             return
         job.stage = "rechecking"
-        try:
-            async with asyncio.timeout(35):
-                node = await self.inspect()
-        except (StudioError, TimeoutError):
+        deadline = monotonic() + 35
+        node = None
+        while monotonic() < deadline:
+            try:
+                async with asyncio.timeout(max(1, deadline - monotonic())):
+                    node = await self.inspect()
+                break
+            except MasterError as exc:
+                if exc.status not in (409, 503, 504):
+                    break
+            except (Unreachable, TimeoutError):
+                pass
+            except StudioError:
+                break
+            await asyncio.sleep(0.5)
+        if node is None:
             job.finish("unknown", reason + " Исход неизвестен. Проверьте узел перед повтором.")
             return
         if (
