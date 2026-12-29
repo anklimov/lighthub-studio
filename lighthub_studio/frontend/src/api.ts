@@ -27,6 +27,7 @@ export type Channel = Omit<Relay, 'pin'> & {
   template: string
   emits: string[]
   item?: string
+  can_item_id?: number
   node?: { mac: string; name: string; addr: number }
 }
 export type Device = Candidate & {

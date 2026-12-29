@@ -184,6 +184,21 @@ def _can_key(value):
     return ":".join(raw[i : i + 2] for i in range(0, 12, 2))
 
 
+def _can_item_ids(items):
+    """Only [[driver, item_id], ...] supplies a remote address to Item::remoteCtrl."""
+    if not isinstance(items, dict):
+        return {}
+    addresses = {}
+    for key, spec in items.items():
+        if not isinstance(spec, list) or not spec or not isinstance(spec[0], list):
+            continue
+        header = spec[0]
+        if len(header) >= 2 and type(header[1]) is int and 1 <= header[1] <= 1023:
+            addresses[key] = header[1]
+    counts = Counter(addresses.values())
+    return {k: v for k, v in addresses.items() if counts[v] == 1}
+
+
 def node_channels(config, info):
     """Channels of active CAN nodes, routed through the master MQTT gateway."""
     profile = mqtt_profile(config)
@@ -231,8 +246,11 @@ def node_channels(config, info):
             topics=topics if isinstance(topics, dict) else {},
         )
         node = {"mac": mac, "name": name, "addr": addr}
+        addresses = _can_item_ids(child.get("items"))
         for channel in channels_list:
             item_key = channel["key"]
+            if item_key in addresses:
+                channel["can_item_id"] = addresses[item_key]
             channel["item"] = item_key
             channel["key"] = f"{name}/{item_key}"
             channel["node"] = node

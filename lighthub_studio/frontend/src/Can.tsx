@@ -3,6 +3,7 @@ import { Cable, GitFork, Home, Radio, X } from 'lucide-react'
 import { api, type CanMaster, type CanNode, type CanView, type CanPlan, type Device } from './api'
 import type { Summary } from './projects'
 import { NodeService, PackagePicker } from './CanService'
+import { panelPackage } from './esphome'
 import './can.css'
 
 function age(s: number) {
@@ -94,12 +95,15 @@ export function NodeCard({
   const p = n.profile
   const owner = n.owner && can.masters[n.owner]
   const channels = device?.channels.filter((c) => c.node?.mac === n.mac) ?? []
-  const model = p.target === 1 ? 'LightSpot F103RB' : p.target ? `Цель ${p.target}` : 'Узел CAN'
+  const esp = p.target === 2
+  const model = esp ? 'ESPHome · LightHub' : p.target === 1 ? 'LightSpot F103RB' : p.target ? `Цель ${p.target}` : 'Узел CAN'
+  const yaml = owner && owner.etag && !owner.problems.length && device && !device.pending &&
+    device.snapshot.etag === owner.etag && panelPackage(n, device.id, channels)
   return (
     <article className="can-card">
       <div className="can-top">
         <span>
-          <Cable /> CAN {n.id ?? 'без ID'}
+          <Cable /> CAN {n.id ?? 'без ID'}{esp && ' · ESPHome'}
         </span>
         <small>{n.bus || 'Без группы'}</small>
       </div>
@@ -131,7 +135,7 @@ export function NodeCard({
           ? { app: 'Приложение', boot: 'Загрузчик', recovery: 'Требуется восстановление' }[p.mode]
           : 'Режим неизвестен'}
         {p.age != null && ` · ${age(p.age)} назад`}
-        {p.ota_capable != null && ` · OTA узла: ${p.ota_capable ? 'да' : 'нет'}`}
+        {esp ? ' · Обновление через ESPHome' : p.ota_capable != null && ` · OTA узла: ${p.ota_capable ? 'да' : 'нет'}`}
       </small>
       {!!n.sources.length && (
         <small>
@@ -161,7 +165,31 @@ export function NodeCard({
           <PackagePicker />
         </details>
       )}
-      {owner && n.active && device && refresh && (
+      {esp && (
+        <small>Адрес задаётся в YAML: controller_id должен совпадать с CAN ID у мастера.</small>
+      )}
+      {owner && n.active && channels.length > 0 && (
+        <details className="can-service">
+          <summary>Каналы CAN и привязки ESPHome · {channels.length}</summary>
+          {channels.map((c) => (
+            <div key={c.key}>
+              <code>{n.id}:{c.can_item_id ?? '—'}</code> · {c.item} · {c.template}
+            </div>
+          ))}
+          {yaml ? (
+            <>
+              <p>Пакет для отдельной панели с шиной lh_bus. Только реле, RGB и числовые каналы с уникальным ID. Сущности скрыты от HA.</p>
+              <a download={`lh-${n.id}.yaml`} href={`data:text/yaml;charset=utf-8,${encodeURIComponent(yaml)}`}>
+                Скачать пакет YAML
+              </a>
+              <pre className="can-diff">{yaml}</pre>
+            </>
+          ) : (
+            <small>Нужны подтверждённая привязка без конфликтов, активное приложение и поддерживаемые каналы с уникальным ID.</small>
+          )}
+        </details>
+      )}
+      {!esp && owner && n.active && device && refresh && (
         <NodeService
           key={`${device.id}/${n.id}/${owner.etag}`}
           node={n}
@@ -217,7 +245,8 @@ export function AttachDialog({
   const project = projects.find((p) => p.device === device)
   const etag = options.find((d) => d.id === device)?.snapshot.etag
   const id = Number(addr)
-  const label = name.trim() || `lightspot${addr}`
+  const defaultName = `${node.profile.target === 2 ? 'esphome' : 'lightspot'}${addr}`
+  const label = name.trim() || defaultName
   return (
     <dialog ref={ref} onCancel={close} aria-label="Привязать по CAN">
       <form
@@ -280,6 +309,7 @@ export function AttachDialog({
                   ))}
               </select>
             </label>
+            {node.profile.target === 2 && <small>Выберите controller_id из YAML ESPHome.</small>}
             <small>Заняты: {master.used.join(', ') || '—'}</small>
             <label>
               Имя узла
@@ -288,7 +318,7 @@ export function AttachDialog({
                 onChange={(e) => setName(e.target.value)}
                 pattern="[a-zA-Z0-9_]+"
                 maxLength={31}
-                placeholder={`lightspot${addr}`}
+                placeholder={defaultName}
               />
             </label>
             {addr && (

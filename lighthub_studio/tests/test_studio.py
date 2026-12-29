@@ -247,6 +247,22 @@ def test_ingress_and_import(tmp_path, monkeypatch):
     asyncio.run(scenario())
 
 
+def test_remote_can_descriptors_require_unique_explicit_addresses():
+    child = {
+        "can": {"addr": 30, "name": "esp-s3"},
+        "items": {
+            "rgb": [[2, 1], 1], "temp": [[20, 2], 0], "no_id": [6, 9],
+            "bool": [[20, True], 0], "large": [[2, 1024], 1],
+            "dup": [[6, 3], 8], "hidden": [[6, 3], 0],
+        },
+    }
+    config = {"mqtt": ["ac", "broker"], "can": {"conf": {"14:C1:9F:CF:A5:B4": child}}}
+    channels_by_id = {c["item"]: c.get("can_item_id") for c in all_channels(config, {})}
+    assert channels_by_id == {
+        "rgb": 1, "temp": 2, "no_id": None, "bool": None, "large": None, "dup": None,
+    }
+
+
 def test_remote_can_channel_verification_reads_active_ram(monkeypatch):
     config = {
         "mqtt": ["lamp", "broker"],
