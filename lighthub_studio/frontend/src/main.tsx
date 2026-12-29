@@ -403,7 +403,7 @@ function Dialog({
     body = (
       <>
         <dl>
-          <dt>Studio 1.4.2</dt>
+          <dt>Studio 1.4.3</dt>
           <dd>{ctx?.dev ? 'Локальный запуск' : 'HA Ingress'}</dd>
           <dt>Интерфейс</dt>
           <dd>{ctx?.interfaces.join(', ') || 'не найден'}</dd>
