@@ -1,10 +1,10 @@
-# LightHub Studio 1.5.0
+# LightHub Studio 1.6.0
 
 Приложение Home Assistant для настройки контроллеров [LightHub](https://github.com/anklimov/lighthub). Откройте логику на схеме или в JSON, сохраните версию проекта, проверьте запись на плату и добавьте нужные каналы в Home Assistant через MQTT Discovery.
 
 [![Добавить репозиторий в Home Assistant](https://my.home-assistant.io/badges/supervisor_add_addon_repository.svg)](https://my.home-assistant.io/redirect/supervisor_add_addon_repository/?repository_url=https%3A%2F%2Fgithub.com%2Fanklimov%2Flighthub-studio)
 
-**[Установка и обновление](lighthub_studio/README.md)** · **[Руководство](lighthub_studio/DOCS.md)** · [Изменения в 1.5](lighthub_studio/CHANGELOG.md)
+**[Установка и обновление](lighthub_studio/README.md)** · **[Руководство](lighthub_studio/DOCS.md)** · [Изменения в 1.6](lighthub_studio/CHANGELOG.md)
 
 ![Свет у двери: вход 42 переключает реле door. Слева схема, в центре JSON, справа настройки связи.](docs/editor.png)
 
