@@ -13,6 +13,7 @@ Studio поставляется как приложение Home Assistant. Об
 | Клиент LightHub | Выбор интерфейса, mDNS, тайминги, проверка MAC и ревизий, снимки, OTA | [network.py](../lighthub_studio/lighthub_core/network.py), [controller.py](../lighthub_studio/lighthub_core/controller.py), [maintenance.py](../lighthub_studio/lighthub_core/maintenance.py) |
 | Проект | Версии, привязки, выделение секретов, проверки, экспорт и импорт истории | [projects.py](../lighthub_studio/lighthub_core/projects.py), [document.py](../lighthub_studio/lighthub_core/document.py), [transfer.py](../lighthub_studio/lighthub_core/transfer.py) |
 | MQTT и HA | Телеметрия, Discovery, YAML-конфликты, сопоставление с реестром HA | [broker.py](../lighthub_studio/lighthub_core/broker.py), [channels.py](../lighthub_studio/lighthub_core/channels.py), [homeassistant.py](../lighthub_studio/studio/homeassistant.py) |
+| CAN и LightSpot | События `$can`, группы шин, привязка узлов, адресная проверка, подписанный CAN OTA и ключи | [can.py](../lighthub_studio/lighthub_core/can.py), [can_ota.py](../lighthub_studio/lighthub_core/can_ota.py), [lhfw.py](../lighthub_studio/lighthub_core/lhfw.py) |
 | Хранилище | SQLite, шифрование отдельных значений, архив событий | [store.py](../lighthub_studio/lighthub_core/store.py), [logs.py](../lighthub_studio/studio/logs.py) |
 
 ## Границы системы

@@ -4,7 +4,7 @@
 
 [![Добавить репозиторий в Home Assistant](https://my.home-assistant.io/badges/supervisor_add_addon_repository.svg)](https://my.home-assistant.io/redirect/supervisor_add_addon_repository/?repository_url=https%3A%2F%2Fgithub.com%2Fanklimov%2Flighthub-studio)
 
-**[Установка и обновление](lighthub_studio/README.md)** · **[Руководство](lighthub_studio/DOCS.md)** · [Изменения в 1.4](lighthub_studio/CHANGELOG.md)
+**[Установка и обновление](lighthub_studio/README.md)** · **[Руководство](lighthub_studio/DOCS.md)** · [Изменения в 1.5](lighthub_studio/CHANGELOG.md)
 
 ![Свет у двери: вход 42 переключает реле door. Слева схема, в центре JSON, справа настройки связи.](docs/editor.png)
 
@@ -41,6 +41,7 @@ flowchart LR
 
 - **HA App:** Supervisor и Ingress, `amd64` или `aarch64`. Установка через магазин приложений. [Настройки сети, VLAN, VPN и портов](docs/network.md).
 - **Контроллер:** прошивка с HTTP API v1. Для Discovery нужны также `$info` и `$state` на общем брокере. [Протокол, ревизии и границы поддержки OTA](docs/controller.md).
+- **LightSpot и CAN:** мастер с активной секцией `can`, `can_events:1` и доступом Studio к `$can`; для адресной проверки и CAN OTA — также `can_node:1` и `can_ota:1`. [Обнаружение и привязка](lighthub_studio/DOCS.md#lightspot-и-шины-can), [обслуживание и прошивка](lighthub_studio/DOCS.md#обслуживание-и-прошивка-lightspot).
 - **Аппаратные шаблоны:** LH 2.0 и 2.2 — выбор контактов; 2.1 и 3.0 — предварительные карты. [Пины, события, связи и JSON](docs/editor.md).
 - **Эксплуатация:** [настройки приложения](lighthub_studio/DOCS.md#настройки-приложения), [журнал UDP и MQTT](lighthub_studio/DOCS.md#журнал-контроллеров), [резервирование](docs/recovery.md).
 - **Разработка:** [архитектура и локальная сборка](docs/architecture.md), [история изменений](lighthub_studio/CHANGELOG.md). [Архив концепции](docs/design/README.md) описывает и будущие функции, включая собственный портал и автономные клиенты.
