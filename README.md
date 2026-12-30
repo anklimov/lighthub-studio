@@ -8,7 +8,7 @@
 
 ![Свет у двери: вход 42 переключает реле door. Слева схема, в центре JSON, справа настройки связи.](docs/editor.png)
 
-**[Дом, который работает без сервера](https://github.com/anklimov/lighthub/blob/master/documentation/autonomous_home.md)** · Где живут правила после закрытия Studio? На примере одной лампы показываем, как связаны LightHub, LightSpot, панели и радиоустройства ESPHome.
+**[LightHub и Home Assistant: один дом, два ритма](https://github.com/anklimov/lighthub/blob/master/documentation/autonomous_home.md)** · Как связать приложение, Алису и ИИ с LightHub, LightSpot и панелями ESPHome. Какие правила настроить в Home Assistant, а какие передать контроллерам через Studio?
 
 ## С чего начать
 
